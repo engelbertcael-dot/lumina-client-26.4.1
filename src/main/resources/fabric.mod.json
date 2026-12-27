@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "lumina",
+  "version": "${version}",
+  "name": "Lumina Client",
+  "description": "A clean, customizable Fabric 26.4.1 client with a modern ClickGUI, StorageFinder, and SpawnerFinder.",
+  "authors": [
+    "Lumina"
+  ],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.lumina.client.LuminaClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": ["26.4", "26.4.1"],
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
