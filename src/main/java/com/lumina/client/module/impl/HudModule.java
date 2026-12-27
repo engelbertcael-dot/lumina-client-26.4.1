@@ -9,13 +9,14 @@ public class HudModule extends Module {
     public final BooleanSetting showWatermark;
     public final BooleanSetting showActiveModules;
     public final BooleanSetting showLiveCounts;
+    public final BooleanSetting showNearestRadar;
     public final NumberSetting backgroundOpacity;
 
     public HudModule() {
         super(
                 "hud",
                 "HUD Overlay",
-                "Displays a minimal watermark and active finder counters in the corner of your screen.",
+                "Displays a minimal watermark, active finder counters, and a directional nearest-target radar.",
                 Category.VISUALS,
                 true
         );
@@ -24,6 +25,7 @@ public class HudModule extends Module {
         showActiveModules = boolSetting("active_modules", "Active Modules", "List enabled finder modules in the top-right corner.", "Elements", true);
         showLiveCounts = boolSetting("live_counts", "Live Block Counts", "Include real-time highlighted block counts next to active finders.", "Elements", true)
                 .visibleWhen(showActiveModules::get);
-        backgroundOpacity = numSetting("bg_opacity", "Pill Opacity", "Background opacity of HUD badges.", "Appearance", 78, 0, 100, 2, 0, "%");
+        showNearestRadar = boolSetting("nearest_radar", "Nearest Target Radar", "Show direction, distance, and coordinates to the closest storage, stash, and spawner.", "Elements", true);
+        backgroundOpacity = numSetting("bg_opacity", "Pill Opacity", "Background opacity of HUD badges.", "Appearance", 80, 0, 100, 2, 0, "%");
     }
 }

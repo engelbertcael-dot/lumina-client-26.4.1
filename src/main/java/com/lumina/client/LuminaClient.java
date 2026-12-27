@@ -10,13 +10,24 @@ import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.render.FinderRenderer;
 import com.lumina.client.render.HudRenderer;
+import com.lumina.client.world.WorldDiscoveryCache;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingContext;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,9 +43,12 @@ public class LuminaClient implements ClientModInitializer {
     private ModuleManager moduleManager;
     private ConfigManager configManager;
     private ClickGuiModule clickGuiModule;
+    private WorldDiscoveryCache discoveryCache;
     private KeyMapping openGuiKey;
 
     private final Set<Integer> pressedModuleKeys = new HashSet<>();
+    private boolean wasGuiKeyDown = false;
+    private boolean pendingOpenGui = false;
 
     public static LuminaClient getInstance() {
         return instance;
@@ -43,7 +57,9 @@ public class LuminaClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         instance = this;
-        LOGGER.info("Initializing Lumina Client for Minecraft 26.4.1");
+        LOGGER.info("Initializing Lumina Client 2.0.0 for Minecraft 26.4.1");
+
+        discoveryCache = new WorldDiscoveryCache();
 
         moduleManager = new ModuleManager();
         moduleManager.register(new StorageFinderModule());
@@ -62,26 +78,138 @@ public class LuminaClient implements ClientModInitializer {
                 InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_RSHIFT,
                 keyCategory
-        ));
+        ), KeyMappingContext.IN_GAME);
+
+        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> discoveryCache.onChunkLoad(level, chunk));
+        ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> discoveryCache.onChunkUnload(level, chunk));
 
         FinderRenderer.register();
         HudRenderer.register();
+        registerCommands();
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
     }
 
+    private void registerCommands() {
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, buildContext) -> dispatcher.register(
+                ClientCommands.literal("lumina")
+                        .executes(ctx -> {
+                            pendingOpenGui = true;
+                            return 1;
+                        })
+                        .then(ClientCommands.literal("gui").executes(ctx -> {
+                            pendingOpenGui = true;
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("clear").executes(ctx -> {
+                            discoveryCache.clear();
+                            ctx.getSource().sendFeedback(Component.literal("[Lumina] ")
+                                    .withStyle(ChatFormatting.LIGHT_PURPLE)
+                                    .append(Component.literal("Cleared discovery cache.").withStyle(ChatFormatting.WHITE)));
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("nearest").executes(ctx -> {
+                            sendNearestReport(ctx.getSource());
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("toggle")
+                                .then(ClientCommands.literal("storagefinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), StorageFinderModule.class)))
+                                .then(ClientCommands.literal("spawnerfinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), SpawnerFinderModule.class)))
+                                .then(ClientCommands.literal("hud").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), HudModule.class)))
+                        )
+        ));
+    }
+
+    private int toggleModuleFromCmd(FabricClientCommandSource source, Class<? extends Module> clazz) {
+        Module mod = moduleManager.get(clazz);
+        if (mod == null) return 0;
+        mod.toggle();
+        configManager.save();
+        source.sendFeedback(Component.literal("[Lumina] ")
+                .withStyle(ChatFormatting.LIGHT_PURPLE)
+                .append(Component.literal(mod.getName() + " is now ").withStyle(ChatFormatting.WHITE))
+                .append(Component.literal(mod.isEnabled() ? "ON" : "OFF")
+                        .withStyle(mod.isEnabled() ? ChatFormatting.GREEN : ChatFormatting.RED)));
+        return 1;
+    }
+
+    private void sendNearestReport(FabricClientCommandSource source) {
+        Vec3 pos = source.getPosition();
+        StorageFinderModule storageMod = moduleManager.get(StorageFinderModule.class);
+        SpawnerFinderModule spawnerMod = moduleManager.get(SpawnerFinderModule.class);
+
+        WorldDiscoveryCache.StashCluster stash = discoveryCache.findNearestStash(pos);
+        WorldDiscoveryCache.CachedStorage storage = discoveryCache.findNearestStorage(pos, storageMod);
+        WorldDiscoveryCache.CachedSpawner spawner = discoveryCache.findNearestSpawner(pos, spawnerMod);
+
+        if (stash == null && storage == null && spawner == null) {
+            source.sendFeedback(Component.literal("[Lumina] ")
+                    .withStyle(ChatFormatting.LIGHT_PURPLE)
+                    .append(Component.literal("No storages or spawners discovered yet.").withStyle(ChatFormatting.GRAY)));
+            return;
+        }
+        if (stash != null) {
+            BlockPos p = stash.anchor();
+            int d = (int) Math.round(pos.distanceTo(stash.center()));
+            source.sendFeedback(Component.literal("[Lumina] Nearest Stash (" + stash.count() + "): ")
+                    .withStyle(ChatFormatting.GOLD)
+                    .append(Component.literal(p.getX() + ", " + p.getY() + ", " + p.getZ() + " (" + d + "m)").withStyle(ChatFormatting.AQUA)));
+        }
+        if (storage != null) {
+            BlockPos p = storage.pos();
+            int d = (int) Math.round(pos.distanceTo(storage.center()));
+            source.sendFeedback(Component.literal("[Lumina] Nearest " + storage.kind().label + ": ")
+                    .withStyle(ChatFormatting.YELLOW)
+                    .append(Component.literal(p.getX() + ", " + p.getY() + ", " + p.getZ() + " (" + d + "m)").withStyle(ChatFormatting.AQUA)));
+        }
+        if (spawner != null) {
+            BlockPos p = spawner.pos();
+            int d = (int) Math.round(pos.distanceTo(spawner.center()));
+            source.sendFeedback(Component.literal("[Lumina] Nearest " + spawner.mobLabel() + ": ")
+                    .withStyle(ChatFormatting.LIGHT_PURPLE)
+                    .append(Component.literal(p.getX() + ", " + p.getY() + ", " + p.getZ() + " (" + d + "m)").withStyle(ChatFormatting.AQUA)));
+        }
+    }
+
     private void onClientTick(Minecraft mc) {
-        if (mc.player == null || mc.level == null) {
-            pressedModuleKeys.clear();
+        discoveryCache.onClientTick(mc);
+
+        if (pendingOpenGui) {
+            pendingOpenGui = false;
+            mc.gui.setScreen(new ClickGuiScreen());
             return;
         }
 
+        if (mc.player == null || mc.level == null) {
+            pressedModuleKeys.clear();
+            wasGuiKeyDown = false;
+            return;
+        }
+
+        // Primary KeyMapping check
+        boolean openTriggered = false;
         while (openGuiKey.consumeClick()) {
+            openTriggered = true;
+        }
+
+        // Reliable direct keyboard fallback so Right Shift (or rebound key) never fails due to keybind conflicts
+        InputConstants.Key boundKey = KeyMappingHelper.getBoundKeyOf(openGuiKey);
+        boolean keyDownNow = false;
+        if (boundKey != null && boundKey.getType() == InputConstants.Type.KEYBOARD && boundKey.getValue() > 0) {
+            keyDownNow = InputConstants.isKeyDown(boundKey.getValue());
+        }
+        if (mc.gui.screen() == null && keyDownNow && !wasGuiKeyDown) {
+            openTriggered = true;
+        }
+        wasGuiKeyDown = keyDownNow;
+
+        if (openTriggered) {
             if (mc.gui.screen() == null) {
                 mc.gui.setScreen(new ClickGuiScreen());
             } else if (mc.gui.screen() instanceof ClickGuiScreen) {
                 mc.gui.setScreen(null);
             }
+            return;
         }
 
         if (mc.gui.screen() != null) {
@@ -92,7 +220,7 @@ public class LuminaClient implements ClientModInitializer {
         for (Module module : moduleManager.getModules()) {
             if (!module.isToggleable()) continue;
             int key = module.getKeyCode();
-            if (key < 0) continue;
+            if (key <= 0) continue;
 
             boolean isDown = InputConstants.isKeyDown(key);
             if (isDown && pressedModuleKeys.add(key)) {
@@ -101,6 +229,22 @@ public class LuminaClient implements ClientModInitializer {
             } else if (!isDown) {
                 pressedModuleKeys.remove(key);
             }
+        }
+    }
+
+    public void markGuiClosedFromKey() {
+        wasGuiKeyDown = true;
+    }
+
+    public String getOpenGuiKeyName() {
+        if (openGuiKey == null) return "RShift";
+        try {
+            String raw = openGuiKey.getTranslatedKeyMessage().getString();
+            if (raw.equalsIgnoreCase("Right Shift")) return "RShift";
+            if (raw.equalsIgnoreCase("Left Shift")) return "LShift";
+            return raw.length() > 10 ? raw.substring(0, 10) : raw;
+        } catch (Exception e) {
+            return "RShift";
         }
     }
 
@@ -116,7 +260,11 @@ public class LuminaClient implements ClientModInitializer {
         return clickGuiModule;
     }
 
-    public boolean matchesOpenGuiKey(net.minecraft.client.input.KeyEvent event) {
+    public WorldDiscoveryCache getDiscoveryCache() {
+        return discoveryCache;
+    }
+
+    public boolean matchesOpenGuiKey(KeyEvent event) {
         return openGuiKey != null && openGuiKey.matches(event);
     }
 }

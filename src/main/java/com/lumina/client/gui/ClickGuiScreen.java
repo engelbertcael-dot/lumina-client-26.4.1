@@ -271,7 +271,7 @@ public class ClickGuiScreen extends Screen {
         int titleEnd = badgeX + 22 + font.width("LUMINA") + 6;
 
         // Version pill
-        String verText = "26.4.1";
+        String verText = "2.0 • 26.4.1";
         int verW = font.width(verText) + 10;
         UiDraw.fillRounded(g, titleEnd, wy + 10, verW, 14, 4, ColorUtil.withAlpha(accent, 0.18f * open));
         UiDraw.outlineRounded(g, titleEnd, wy + 10, verW, 14, 4, ColorUtil.withAlpha(accent, 0.42f * open));
@@ -311,6 +311,19 @@ public class ClickGuiScreen extends Screen {
         hitRects.add(new HitRect(saveX, saveY, saveW, closeH, () -> {
             LuminaClient.getInstance().getConfigManager().save();
             savedBannerUntilMs = System.currentTimeMillis() + 1400L;
+        }, null));
+
+        // Clear Cache button next to Save
+        String clearLabel = "Clear Cache";
+        int clearW = font.width(clearLabel) + 12;
+        int clearX = saveX - 6 - clearW;
+        int clearY = wy + 8;
+        boolean clearHover = UiDraw.isHovered(mx, my, clearX, clearY, clearW, closeH);
+        UiDraw.fillRounded(g, clearX, clearY, clearW, closeH, 4, ColorUtil.withAlpha(clearHover ? 0xF59E0B : theme.bgCard, (clearHover ? 0.85f : 0.8f) * open));
+        UiDraw.outlineRounded(g, clearX, clearY, clearW, closeH, 4, ColorUtil.withAlpha(theme.border, 0.6f * open));
+        g.centeredText(font, clearLabel, clearX + clearW / 2, clearY + 5, ColorUtil.withAlpha(clearHover ? 0xFFFFFF : theme.textMuted, open));
+        hitRects.add(new HitRect(clearX, clearY, clearW, closeH, () -> {
+            LuminaClient.getInstance().getDiscoveryCache().clear();
         }, null));
     }
 
@@ -1003,7 +1016,8 @@ public class ClickGuiScreen extends Screen {
             }
         }
 
-        if (key == InputConstants.KEY_ESCAPE || LuminaClient.getInstance().matchesOpenGuiKey(event)) {
+        if (key == InputConstants.KEY_ESCAPE || key == InputConstants.KEY_RSHIFT || LuminaClient.getInstance().matchesOpenGuiKey(event)) {
+            LuminaClient.getInstance().markGuiClosedFromKey();
             onClose();
             return true;
         }

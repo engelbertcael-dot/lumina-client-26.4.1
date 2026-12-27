@@ -5,18 +5,28 @@ import com.lumina.client.gui.UiDraw;
 import com.lumina.client.module.Module;
 import com.lumina.client.module.impl.ClickGuiModule;
 import com.lumina.client.module.impl.HudModule;
+import com.lumina.client.module.impl.SpawnerFinderModule;
+import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.util.ColorUtil;
+import com.lumina.client.world.WorldDiscoveryCache;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
 public final class HudRenderer {
+    private static final String[] ARROWS = {"↑", "↗", "→", "↘", "↓", "↙", "←", "↖"};
+
+    private record RadarRow(String arrow, String title, String meta, int dotColor) {
+    }
+
     private HudRenderer() {
     }
 
@@ -40,23 +50,93 @@ public final class HudRenderer {
         float bgAlpha = hud.backgroundOpacity.getFloat() / 100.0f;
         Font font = mc.font;
 
-        // Top-left minimal watermark pill
+        int leftY = 8;
+
+        // Top-left watermark pill with active keybind hint
         if (hud.showWatermark.get()) {
             String title = "LUMINA";
-            String tag = "26.4.1";
+            String ver = "2.0";
+            String keyHint = "[" + LuminaClient.getInstance().getOpenGuiKeyName() + "]";
             int padX = 7;
-            int w = padX * 2 + font.width(title) + 6 + font.width(tag) + 4;
+            int w = padX * 2 + font.width(title) + 5 + font.width(ver) + 6 + font.width(keyHint) + 4;
             int h = 18;
             int x = 8;
-            int y = 8;
 
             if (bgAlpha > 0.02f) {
-                UiDraw.fillRounded(g, x, y, w, h, 5, ColorUtil.withAlpha(theme.bgBase, bgAlpha));
-                UiDraw.outlineRounded(g, x, y, w, h, 5, ColorUtil.withAlpha(theme.border, Math.min(0.85f, bgAlpha)));
+                UiDraw.fillRounded(g, x, leftY, w, h, 5, ColorUtil.withAlpha(theme.bgBase, bgAlpha));
+                UiDraw.outlineRounded(g, x, leftY, w, h, 5, ColorUtil.withAlpha(theme.border, Math.min(0.85f, bgAlpha)));
             }
-            UiDraw.fillRounded(g, x + 2, y + 4, 2, h - 8, 1, ColorUtil.withAlpha(accent, 1.0f));
-            g.text(font, title, x + padX + 2, y + 5, ColorUtil.withAlpha(theme.textPrimary, 1.0f), false);
-            g.text(font, tag, x + padX + 2 + font.width(title) + 5, y + 5, ColorUtil.withAlpha(ColorUtil.brighten(accent, 0.35f), 0.95f), false);
+            UiDraw.fillRounded(g, x + 2, leftY + 4, 2, h - 8, 1, ColorUtil.withAlpha(accent, 1.0f));
+            int tx = x + padX + 2;
+            g.text(font, title, tx, leftY + 5, ColorUtil.withAlpha(theme.textPrimary, 1.0f), false);
+            tx += font.width(title) + 5;
+            g.text(font, ver, tx, leftY + 5, ColorUtil.withAlpha(ColorUtil.brighten(accent, 0.35f), 0.95f), false);
+            tx += font.width(ver) + 6;
+            g.text(font, keyHint, tx, leftY + 5, ColorUtil.withAlpha(theme.textMuted, 0.85f), false);
+
+            leftY += h + 5;
+        }
+
+        // Nearest-Target Directional Compass Radar
+        if (hud.showNearestRadar.get()) {
+            WorldDiscoveryCache cache = LuminaClient.getInstance().getDiscoveryCache();
+            StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
+            SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
+
+            Vec3 playerPos = mc.player.position();
+            float playerYaw = mc.player.getYRot();
+
+            List<RadarRow> rows = new ArrayList<>();
+
+            if (storageMod != null && storageMod.isEnabled()) {
+                if (storageMod.highlightStashes.get()) {
+                    WorldDiscoveryCache.StashCluster stash = cache.findNearestStash(playerPos);
+                    if (stash != null) {
+                        rows.add(buildRow(playerPos, playerYaw, stash.center(), stash.anchor(),
+                                "Stash (" + stash.count() + ")", storageMod.stashColor.getRgb()));
+                    }
+                }
+                WorldDiscoveryCache.CachedStorage nearestStorage = cache.findNearestStorage(playerPos, storageMod);
+                if (nearestStorage != null) {
+                    rows.add(buildRow(playerPos, playerYaw, nearestStorage.center(), nearestStorage.pos(),
+                            nearestStorage.kind().label, storageMod.getColorForKind(nearestStorage.kind())));
+                }
+            }
+
+            if (spawnerMod != null && spawnerMod.isEnabled()) {
+                WorldDiscoveryCache.CachedSpawner nearestSpawner = cache.findNearestSpawner(playerPos, spawnerMod);
+                if (nearestSpawner != null) {
+                    int color = nearestSpawner.trial() ? spawnerMod.trialSpawnerColor.getRgb() : spawnerMod.spawnerColor.getRgb();
+                    rows.add(buildRow(playerPos, playerYaw, nearestSpawner.center(), nearestSpawner.pos(),
+                            nearestSpawner.mobLabel(), color));
+                }
+            }
+
+            if (!rows.isEmpty()) {
+                int maxW = 148;
+                for (RadarRow r : rows) {
+                    int rowW = 24 + font.width(r.title()) + 8 + font.width(r.meta()) + 10;
+                    if (rowW > maxW) maxW = rowW;
+                }
+                int panelH = 14 + rows.size() * 14 + 4;
+                int x = 8;
+
+                if (bgAlpha > 0.02f) {
+                    UiDraw.fillRounded(g, x, leftY, maxW, panelH, 5, ColorUtil.withAlpha(theme.bgBase, bgAlpha));
+                    UiDraw.outlineRounded(g, x, leftY, maxW, panelH, 5, ColorUtil.withAlpha(theme.border, Math.min(0.8f, bgAlpha)));
+                }
+                g.text(font, "NEAREST LOCATOR", x + 7, leftY + 4, ColorUtil.withAlpha(theme.textMuted, 0.85f), false);
+
+                int ry = leftY + 15;
+                for (RadarRow r : rows) {
+                    g.fill(x + 7, ry + 2, x + 10, ry + 8, ColorUtil.withAlpha(r.dotColor(), 1.0f));
+                    g.text(font, r.arrow(), x + 13, ry, ColorUtil.withAlpha(ColorUtil.brighten(r.dotColor(), 0.3f), 1.0f), false);
+                    g.text(font, r.title(), x + 23, ry, ColorUtil.withAlpha(theme.textPrimary, 1.0f), false);
+                    int metaW = font.width(r.meta());
+                    g.text(font, r.meta(), x + maxW - metaW - 7, ry, ColorUtil.withAlpha(theme.textMuted, 0.95f), false);
+                    ry += 14;
+                }
+            }
         }
 
         // Top-right active modules & live counts
@@ -95,6 +175,23 @@ public final class HudRenderer {
                 y += pillH + 3;
             }
         }
+    }
+
+    private static RadarRow buildRow(Vec3 playerPos, float playerYaw, Vec3 targetCenter, BlockPos pos, String title, int color) {
+        double dx = targetCenter.x - playerPos.x;
+        double dy = targetCenter.y - playerPos.y;
+        double dz = targetCenter.z - playerPos.z;
+        int dist = (int) Math.round(Math.sqrt(dx * dx + dy * dy + dz * dz));
+
+        // Minecraft yaw: 0 = +Z (South), 90 = -X (West), 180 = -Z (North), -90 = +X (East)
+        double targetYaw = Math.toDegrees(Math.atan2(-dx, dz));
+        double rel = ((targetYaw - playerYaw) % 360.0 + 540.0) % 360.0 - 180.0;
+        int idx = (int) Math.round(rel / 45.0) & 7;
+        String arrow = ARROWS[idx];
+
+        String elev = Math.abs(dy) < 3.0 ? "" : (dy > 0 ? " ▲" + Math.round(dy) : " ▼" + Math.round(-dy));
+        String meta = dist + "m" + elev + " (" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + ")";
+        return new RadarRow(arrow, title, meta, color);
     }
 
     private static String formatModuleLine(Module mod, boolean showCounts) {

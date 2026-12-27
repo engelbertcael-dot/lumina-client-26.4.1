@@ -4,49 +4,41 @@ import com.lumina.client.LuminaClient;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.util.ColorUtil;
+import com.lumina.client.world.WorldDiscoveryCache;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelSubmitContext;
 import net.minecraft.client.Camera;
-import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gizmos.CircleGizmo;
 import net.minecraft.gizmos.CuboidGizmo;
 import net.minecraft.gizmos.GizmoPrimitives;
 import net.minecraft.gizmos.GizmoStyle;
-import net.minecraft.resources.Identifier;
-import net.minecraft.world.entity.Entity;
+import net.minecraft.gizmos.TextGizmo;
 import net.minecraft.world.item.DyeColor;
-import net.minecraft.world.level.block.ChestBlock;
-import net.minecraft.world.level.block.DoubleBlockCombiner;
-import net.minecraft.world.level.block.entity.BarrelBlockEntity;
-import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
-import net.minecraft.world.level.block.entity.DropperBlockEntity;
-import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
-import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
-import net.minecraft.world.level.block.entity.SpawnerBlockEntity;
-import net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3fc;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 public final class FinderRenderer {
+    private static final int MAX_STORAGE_LABELS = 48;
+    private static final int MAX_SPAWNER_LABELS = 48;
+
     private record StorageHighlight(
             AABB box,
+            Vec3 center,
             int rgb,
-            double distanceSq
+            double distance,
+            String label,
+            boolean loaded
     ) {
     }
 
@@ -55,12 +47,23 @@ public final class FinderRenderer {
             Vec3 center,
             int rgb,
             float activationRadius,
-            double distanceSq
+            double distance,
+            String label,
+            boolean loaded
+    ) {
+    }
+
+    private record StashHighlight(
+            Vec3 center,
+            int count,
+            double distance,
+            int rgb
     ) {
     }
 
     private static volatile List<StorageHighlight> extractedStorages = List.of();
     private static volatile List<SpawnerHighlight> extractedSpawners = List.of();
+    private static volatile List<StashHighlight> extractedStashes = List.of();
     private static volatile Vec3 extractedTracerOrigin = Vec3.ZERO;
 
     private FinderRenderer() {
@@ -72,25 +75,27 @@ public final class FinderRenderer {
     }
 
     private static void onEndExtraction(LevelExtractionContext context) {
-        ClientLevel level = context.level();
         Camera camera = context.camera();
-        if (level == null || camera == null) {
+        if (context.level() == null || camera == null) {
             extractedStorages = List.of();
             extractedSpawners = List.of();
+            extractedStashes = List.of();
             return;
         }
 
+        WorldDiscoveryCache cache = LuminaClient.getInstance().getDiscoveryCache();
         StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
         SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
 
-        boolean scanStorage = storageMod != null && storageMod.isEnabled();
-        boolean scanSpawner = spawnerMod != null && spawnerMod.isEnabled();
+        boolean showStorage = storageMod != null && storageMod.isEnabled();
+        boolean showSpawner = spawnerMod != null && spawnerMod.isEnabled();
 
-        if (!scanStorage && !scanSpawner) {
+        if (!showStorage && !showSpawner) {
             if (storageMod != null) storageMod.setLastFoundCount(0);
             if (spawnerMod != null) spawnerMod.setLastFoundCount(0);
             extractedStorages = List.of();
             extractedSpawners = List.of();
+            extractedStashes = List.of();
             return;
         }
 
@@ -98,140 +103,122 @@ public final class FinderRenderer {
         Vector3fc forward = camera.forwardVector();
         extractedTracerOrigin = camPos.add(forward.x() * 0.45, forward.y() * 0.45, forward.z() * 0.45);
 
-        double storageRange = scanStorage ? storageMod.maxRange.get() : 0.0;
-        double spawnerRange = scanSpawner ? spawnerMod.maxRange.get() : 0.0;
-        double storageRangeSq = storageRange * storageRange;
-        double spawnerRangeSq = spawnerRange * spawnerRange;
+        // Extract storages from persistent cache
+        if (showStorage) {
+            double maxRange = storageMod.maxRange.get();
+            double maxRangeSq = maxRange * maxRange;
+            boolean allowUnloaded = storageMod.rememberUnloaded.get();
+            boolean mergeDouble = storageMod.mergeDoubleChests.get();
+            boolean distScale = storageMod.distanceScaling.get();
+            double baseInset = storageMod.boxShrink.get();
 
-        double maxScanRange = Math.max(storageRange, spawnerRange);
-        int chunkRadius = Math.min(20, (int) Math.ceil(maxScanRange / 16.0) + 1);
-        int centerChunkX = (int) Math.floor(camPos.x) >> 4;
-        int centerChunkZ = (int) Math.floor(camPos.z) >> 4;
+            List<StorageHighlight> storages = new ArrayList<>();
+            Set<BlockPos> mergedDoubleChests = mergeDouble ? new HashSet<>() : null;
 
-        List<StorageHighlight> storages = scanStorage ? new ArrayList<>() : List.of();
-        List<SpawnerHighlight> spawners = scanSpawner ? new ArrayList<>() : List.of();
-        Set<BlockPos> mergedDoubleChests = scanStorage && storageMod.mergeDoubleChests.get() ? new HashSet<>() : null;
+            for (List<WorldDiscoveryCache.CachedStorage> chunkList : cache.getAllStorageChunks()) {
+                for (WorldDiscoveryCache.CachedStorage entry : chunkList) {
+                    if (!storageMod.isKindEnabled(entry.kind())) continue;
+                    boolean loaded = cache.isChunkLoaded(entry.chunkKey());
+                    if (!loaded && !allowUnloaded) continue;
 
-        double storageInset = scanStorage ? storageMod.boxShrink.get() : 0.0;
-        double spawnerInset = scanSpawner ? spawnerMod.boxShrink.get() : 0.0;
-
-        for (int dx = -chunkRadius; dx <= chunkRadius; dx++) {
-            for (int dz = -chunkRadius; dz <= chunkRadius; dz++) {
-                LevelChunk chunk = level.getChunkSource().getChunk(centerChunkX + dx, centerChunkZ + dz, ChunkStatus.FULL, false);
-                if (chunk == null) continue;
-
-                for (BlockEntity be : chunk.getBlockEntities().values()) {
-                    if (be == null || be.isRemoved()) continue;
-                    BlockPos pos = be.getBlockPos();
-                    double cx = pos.getX() + 0.5;
-                    double cy = pos.getY() + 0.5;
-                    double cz = pos.getZ() + 0.5;
-                    double distSq = camPos.distanceToSqr(cx, cy, cz);
-
-                    if (scanStorage && distSq <= storageRangeSq) {
-                        extractStorageEntity(level, be, pos, distSq, storageRange, storageInset, storageMod, mergedDoubleChests, storages);
+                    BlockPos pos = entry.pos();
+                    if (mergedDoubleChests != null && entry.kind() == WorldDiscoveryCache.StorageKind.CHEST && mergedDoubleChests.contains(pos)) {
+                        continue;
                     }
 
-                    if (scanSpawner && distSq <= spawnerRangeSq) {
-                        extractSpawnerEntity(level, be, pos, distSq, spawnerRange, spawnerInset, spawnerMod, spawners);
+                    Vec3 center = entry.center();
+                    double distSq = camPos.distanceToSqr(center);
+                    if (distSq > maxRangeSq) continue;
+                    double dist = Math.sqrt(distSq);
+
+                    double expand = distScale ? computeDistanceExpansion(dist) : 0.0;
+                    AABB box;
+                    if (mergedDoubleChests != null
+                            && entry.kind() == WorldDiscoveryCache.StorageKind.CHEST
+                            && entry.connectedPos() != null
+                            && !entry.connectedPos().equals(pos)) {
+                        mergedDoubleChests.add(pos);
+                        mergedDoubleChests.add(entry.connectedPos());
+                        box = createMergedBox(pos, entry.connectedPos(), baseInset, expand);
+                    } else {
+                        box = createBlockBox(pos, baseInset, expand);
                     }
+
+                    int perTypeRgb = (entry.kind() == WorldDiscoveryCache.StorageKind.SHULKER && storageMod.useShulkerDyeColor.get())
+                            ? dyeColorToRgb(entry.shulkerDye())
+                            : storageMod.getColorForKind(entry.kind());
+                    int rgb = resolveStorageColor(storageMod, perTypeRgb, pos, dist, maxRange);
+
+                    String tag = entry.kind().label + " " + Math.round(dist) + "m" + (loaded ? "" : "*");
+                    storages.add(new StorageHighlight(box, center, rgb, dist, tag, loaded));
                 }
             }
+
+            storages.sort(Comparator.comparingDouble(StorageHighlight::distance));
+            storageMod.setLastFoundCount(storages.size());
+            extractedStorages = storages;
+
+            // Extract Stash Clusters
+            if (storageMod.highlightStashes.get()) {
+                List<StashHighlight> stashes = new ArrayList<>();
+                int stashRgb = storageMod.stashColor.getRgb();
+                for (WorldDiscoveryCache.StashCluster cluster : cache.getStashClusters()) {
+                    double distSq = camPos.distanceToSqr(cluster.center());
+                    if (distSq > maxRangeSq) continue;
+                    stashes.add(new StashHighlight(cluster.center(), cluster.count(), Math.sqrt(distSq), stashRgb));
+                }
+                extractedStashes = stashes;
+            } else {
+                extractedStashes = List.of();
+            }
+        } else {
+            if (storageMod != null) storageMod.setLastFoundCount(0);
+            extractedStorages = List.of();
+            extractedStashes = List.of();
         }
 
-        if (storageMod != null) storageMod.setLastFoundCount(storages.size());
-        if (spawnerMod != null) spawnerMod.setLastFoundCount(spawners.size());
-        extractedStorages = storages;
-        extractedSpawners = spawners;
-    }
+        // Extract spawners from persistent cache
+        if (showSpawner) {
+            double maxRange = spawnerMod.maxRange.get();
+            double maxRangeSq = maxRange * maxRange;
+            boolean allowUnloaded = spawnerMod.rememberUnloaded.get();
+            boolean distScale = spawnerMod.distanceScaling.get();
+            double baseInset = spawnerMod.boxShrink.get();
 
-    private static void extractStorageEntity(
-            ClientLevel level,
-            BlockEntity be,
-            BlockPos pos,
-            double distSq,
-            double maxRange,
-            double inset,
-            StorageFinderModule mod,
-            Set<BlockPos> mergedDoubleChests,
-            List<StorageHighlight> out
-    ) {
-        if (be instanceof ChestBlockEntity) {
-            if (!mod.chests.get()) return;
-            if (mergedDoubleChests != null && mergedDoubleChests.contains(pos)) return;
+            List<SpawnerHighlight> spawners = new ArrayList<>();
+            for (List<WorldDiscoveryCache.CachedSpawner> chunkList : cache.getAllSpawnerChunks()) {
+                for (WorldDiscoveryCache.CachedSpawner entry : chunkList) {
+                    if (entry.trial() && !spawnerMod.trialSpawners.get()) continue;
+                    if (!entry.trial() && !spawnerMod.mobSpawners.get()) continue;
 
-            AABB box = createBlockBox(pos, inset);
-            if (mergedDoubleChests != null) {
-                BlockState state = be.getBlockState();
-                if (state.getBlock() instanceof ChestBlock) {
-                    DoubleBlockCombiner.BlockType type = ChestBlock.getBlockType(state);
-                    if (type != DoubleBlockCombiner.BlockType.SINGLE) {
-                        BlockPos connected = ChestBlock.getConnectedBlockPos(pos, state);
-                        if (connected != null && !connected.equals(pos)) {
-                            mergedDoubleChests.add(pos);
-                            mergedDoubleChests.add(connected);
-                            box = createMergedBox(pos, connected, inset);
-                        }
+                    boolean loaded = cache.isChunkLoaded(entry.chunkKey());
+                    if (!loaded && !allowUnloaded) continue;
+
+                    Vec3 center = entry.center();
+                    double distSq = camPos.distanceToSqr(center);
+                    if (distSq > maxRangeSq) continue;
+                    double dist = Math.sqrt(distSq);
+
+                    double expand = distScale ? computeDistanceExpansion(dist) : 0.0;
+                    AABB box = createBlockBox(entry.pos(), baseInset, expand);
+
+                    int baseRgb = entry.trial() ? spawnerMod.trialSpawnerColor.getRgb() : spawnerMod.spawnerColor.getRgb();
+                    if (spawnerMod.colorMode.get() == SpawnerFinderModule.ColorMode.MOB_TYPE) {
+                        baseRgb = mobKeyColor(entry.mobKey(), baseRgb);
                     }
+                    int rgb = resolveSpawnerColor(spawnerMod, baseRgb, entry.pos(), dist, maxRange);
+
+                    String tag = entry.mobLabel() + " " + Math.round(dist) + "m" + (loaded ? "" : "*");
+                    spawners.add(new SpawnerHighlight(box, center, rgb, entry.activationRadius(), dist, tag, loaded));
                 }
             }
-            int rgb = resolveStorageColor(mod, mod.chestColor.getRgb(), pos, distSq, maxRange);
-            out.add(new StorageHighlight(box, rgb, distSq));
-        } else if (be instanceof ShulkerBoxBlockEntity shulker) {
-            if (!mod.shulkers.get()) return;
-            int baseRgb = mod.useShulkerDyeColor.get()
-                    ? dyeColorToRgb(shulker.getColor())
-                    : mod.shulkerColor.getRgb();
-            int rgb = resolveStorageColor(mod, baseRgb, pos, distSq, maxRange);
-            out.add(new StorageHighlight(createBlockBox(pos, inset), rgb, distSq));
-        } else if (be instanceof DropperBlockEntity) {
-            if (!mod.droppers.get()) return;
-            int rgb = resolveStorageColor(mod, mod.dropperColor.getRgb(), pos, distSq, maxRange);
-            out.add(new StorageHighlight(createBlockBox(pos, inset), rgb, distSq));
-        } else if (be instanceof EnderChestBlockEntity) {
-            if (!mod.enderChests.get()) return;
-            int rgb = resolveStorageColor(mod, mod.enderChestColor.getRgb(), pos, distSq, maxRange);
-            out.add(new StorageHighlight(createBlockBox(pos, inset), rgb, distSq));
-        } else if (be instanceof BarrelBlockEntity) {
-            if (!mod.barrels.get()) return;
-            int rgb = resolveStorageColor(mod, mod.barrelColor.getRgb(), pos, distSq, maxRange);
-            out.add(new StorageHighlight(createBlockBox(pos, inset), rgb, distSq));
-        }
-    }
 
-    private static void extractSpawnerEntity(
-            ClientLevel level,
-            BlockEntity be,
-            BlockPos pos,
-            double distSq,
-            double maxRange,
-            double inset,
-            SpawnerFinderModule mod,
-            List<SpawnerHighlight> out
-    ) {
-        if (be instanceof SpawnerBlockEntity spawnerBe) {
-            if (!mod.mobSpawners.get()) return;
-            int baseRgb = mod.spawnerColor.getRgb();
-            if (mod.colorMode.get() == SpawnerFinderModule.ColorMode.MOB_TYPE) {
-                baseRgb = resolveMobSpawnerColor(level, spawnerBe, pos, baseRgb);
-            }
-            int rgb = resolveSpawnerColor(mod, baseRgb, pos, distSq, maxRange);
-            Vec3 center = Vec3.atCenterOf(pos);
-            out.add(new SpawnerHighlight(createBlockBox(pos, inset), center, rgb, 16.0f, distSq));
-        } else if (be instanceof TrialSpawnerBlockEntity trialBe) {
-            if (!mod.trialSpawners.get()) return;
-            int baseRgb = mod.trialSpawnerColor.getRgb();
-            if (mod.colorMode.get() == SpawnerFinderModule.ColorMode.MOB_TYPE) {
-                baseRgb = resolveTrialSpawnerColor(level, trialBe, baseRgb);
-            }
-            int rgb = resolveSpawnerColor(mod, baseRgb, pos, distSq, maxRange);
-            float radius = 14.0f;
-            try {
-                radius = Math.max(4.0f, trialBe.getTrialSpawner().getRequiredPlayerRange());
-            } catch (Exception ignored) {
-            }
-            Vec3 center = Vec3.atCenterOf(pos);
-            out.add(new SpawnerHighlight(createBlockBox(pos, inset), center, rgb, radius, distSq));
+            spawners.sort(Comparator.comparingDouble(SpawnerHighlight::distance));
+            spawnerMod.setLastFoundCount(spawners.size());
+            extractedSpawners = spawners;
+        } else {
+            if (spawnerMod != null) spawnerMod.setLastFoundCount(0);
+            extractedSpawners = List.of();
         }
     }
 
@@ -241,8 +228,9 @@ public final class FinderRenderer {
 
         List<StorageHighlight> storages = extractedStorages;
         List<SpawnerHighlight> spawners = extractedSpawners;
+        List<StashHighlight> stashes = extractedStashes;
 
-        if ((storages.isEmpty() || storageMod == null || !storageMod.isEnabled())
+        if ((storages.isEmpty() && stashes.isEmpty() || storageMod == null || !storageMod.isEnabled())
                 && (spawners.isEmpty() || spawnerMod == null || !spawnerMod.isEnabled())) {
             return;
         }
@@ -251,14 +239,19 @@ public final class FinderRenderer {
         DrawableGizmoPrimitives alwaysOnTopPrimitives = new DrawableGizmoPrimitives();
         Vec3 tracerOrigin = extractedTracerOrigin;
 
-        // Render StorageFinder highlights
-        if (storageMod != null && storageMod.isEnabled() && !storages.isEmpty()) {
+        // Render StorageFinder
+        if (storageMod != null && storageMod.isEnabled()) {
             DrawableGizmoPrimitives target = storageMod.throughWalls.get() ? alwaysOnTopPrimitives : standardPrimitives;
             StorageFinderModule.RenderMode mode = storageMod.renderMode.get();
 
             float baseOutlineAlpha = storageMod.outlineOpacity.getFloat() / 100.0f;
             float baseFillAlpha = storageMod.fillOpacity.getFloat() / 100.0f;
-            float lineWidth = storageMod.lineWidth.getFloat();
+            float baseWidth = storageMod.lineWidth.getFloat();
+            boolean distScale = storageMod.distanceScaling.get();
+            boolean drawBeams = storageMod.skyBeams.get() || mode == StorageFinderModule.RenderMode.BEACON;
+            double beamH = storageMod.beamHeight.get();
+            boolean drawLabels = storageMod.showLabels.get();
+            double labelMinDist = storageMod.labelMinDistance.get();
             boolean drawTracers = storageMod.tracers.get();
             float tracerAlpha = storageMod.tracerOpacity.getFloat() / 100.0f;
 
@@ -266,40 +259,77 @@ public final class FinderRenderer {
                     ? ColorUtil.pulseFactor(storageMod.pulseSpeed.get())
                     : 1.0f;
 
+            int labelsDrawn = 0;
             for (StorageHighlight item : storages) {
-                int outlineArgb = ColorUtil.withAlpha(item.rgb(), baseOutlineAlpha * pulseMul);
-                int fillArgb = ColorUtil.withAlpha(item.rgb(), baseFillAlpha * pulseMul);
+                float cacheMul = item.loaded() ? 1.0f : 0.78f;
+                float strokeW = distScale ? Math.min(6.0f, baseWidth + (float) (item.distance() / 180.0)) : baseWidth;
+                int outlineArgb = ColorUtil.withAlpha(item.rgb(), baseOutlineAlpha * pulseMul * cacheMul);
+                int fillArgb = ColorUtil.withAlpha(item.rgb(), baseFillAlpha * pulseMul * cacheMul);
 
                 switch (mode) {
-                    case BOTH, PULSE -> emitBox(target, item.box(), outlineArgb, fillArgb, lineWidth, true, true);
-                    case OUTLINE -> emitBox(target, item.box(), outlineArgb, 0, lineWidth, true, false);
-                    case FILL -> emitBox(target, item.box(), 0, fillArgb, lineWidth, false, true);
+                    case BOTH, PULSE, BEACON -> emitBox(target, item.box(), outlineArgb, fillArgb, strokeW, true, true);
+                    case OUTLINE -> emitBox(target, item.box(), outlineArgb, 0, strokeW, true, false);
+                    case FILL -> emitBox(target, item.box(), 0, fillArgb, strokeW, false, true);
                     case CORNERS -> {
                         if (baseFillAlpha > 0.01f) {
-                            emitBox(target, item.box(), 0, fillArgb, lineWidth, false, true);
+                            emitBox(target, item.box(), 0, fillArgb, strokeW, false, true);
                         }
                         if (baseOutlineAlpha > 0.01f) {
-                            emitCorners(target, item.box(), outlineArgb, lineWidth);
+                            emitCorners(target, item.box(), outlineArgb, strokeW);
                         }
                     }
-                    case FLAT -> emitFlatPlates(target, item.box(), outlineArgb, fillArgb, lineWidth);
+                    case FLAT -> emitFlatPlates(target, item.box(), outlineArgb, fillArgb, strokeW);
+                }
+
+                if (drawBeams) {
+                    emitBeaconColumn(target, item.box(), item.rgb(), baseOutlineAlpha * cacheMul, baseFillAlpha * cacheMul, strokeW, beamH, 0.18);
+                }
+
+                if (drawLabels && labelsDrawn < MAX_STORAGE_LABELS && item.distance() >= labelMinDist) {
+                    float textScale = computeTextScale(item.distance());
+                    int textColor = ColorUtil.withAlpha(ColorUtil.brighten(item.rgb(), 0.35f), Math.max(0.75f, baseOutlineAlpha));
+                    Vec3 textPos = new Vec3(item.center().x, item.box().maxY + 0.55 + Math.min(2.5, item.distance() * 0.012), item.center().z);
+                    target.addText(textPos, item.label(), TextGizmo.Style.forColorAndCentered(textColor).withScale(textScale));
+                    labelsDrawn++;
                 }
 
                 if (drawTracers && tracerAlpha > 0.01f) {
-                    int tracerArgb = ColorUtil.withAlpha(item.rgb(), tracerAlpha);
-                    target.addLine(tracerOrigin, item.box().getCenter(), tracerArgb, Math.max(1.0f, lineWidth * 0.75f));
+                    int tracerArgb = ColorUtil.withAlpha(item.rgb(), tracerAlpha * cacheMul);
+                    target.addLine(tracerOrigin, item.center(), tracerArgb, Math.max(1.0f, strokeW * 0.7f));
+                }
+            }
+
+            // Render Stash Cluster Beacons & Labels
+            if (storageMod.highlightStashes.get() && !stashes.isEmpty()) {
+                for (StashHighlight stash : stashes) {
+                    double half = 0.55 + Math.min(1.5, stash.distance() * 0.008);
+                    AABB anchorBox = new AABB(
+                            stash.center().x - half, stash.center().y - 0.5, stash.center().z - half,
+                            stash.center().x + half, stash.center().y + 0.5, stash.center().z + half
+                    );
+                    emitBeaconColumn(target, anchorBox, stash.rgb(), Math.max(0.7f, baseOutlineAlpha), Math.max(0.22f, baseFillAlpha), Math.max(2.2f, baseWidth), beamH + 24.0, 0.32);
+
+                    String stashLabel = "STASH (" + stash.count() + ") • " + Math.round(stash.distance()) + "m";
+                    float scale = computeTextScale(stash.distance()) * 1.15f;
+                    int labelArgb = ColorUtil.withAlpha(ColorUtil.brighten(stash.rgb(), 0.4f), 1.0f);
+                    Vec3 labelPos = new Vec3(stash.center().x, stash.center().y + 2.4 + Math.min(6.0, stash.distance() * 0.02), stash.center().z);
+                    target.addText(labelPos, stashLabel, TextGizmo.Style.forColorAndCentered(labelArgb).withScale(scale));
                 }
             }
         }
 
-        // Render SpawnerFinder highlights
+        // Render SpawnerFinder
         if (spawnerMod != null && spawnerMod.isEnabled() && !spawners.isEmpty()) {
             DrawableGizmoPrimitives target = spawnerMod.throughWalls.get() ? alwaysOnTopPrimitives : standardPrimitives;
             SpawnerFinderModule.RenderMode mode = spawnerMod.renderMode.get();
 
             float baseOutlineAlpha = spawnerMod.outlineOpacity.getFloat() / 100.0f;
             float baseFillAlpha = spawnerMod.fillOpacity.getFloat() / 100.0f;
-            float lineWidth = spawnerMod.lineWidth.getFloat();
+            float baseWidth = spawnerMod.lineWidth.getFloat();
+            boolean distScale = spawnerMod.distanceScaling.get();
+            boolean drawBeams = spawnerMod.skyBeams.get() || mode == SpawnerFinderModule.RenderMode.BEACON;
+            double beamH = spawnerMod.beamHeight.get();
+            boolean drawLabels = spawnerMod.showLabels.get();
             boolean drawRing = spawnerMod.activationRangeRing.get();
             boolean drawTracers = spawnerMod.tracers.get();
             float tracerAlpha = spawnerMod.tracerOpacity.getFloat() / 100.0f;
@@ -308,38 +338,49 @@ public final class FinderRenderer {
                     ? ColorUtil.pulseFactor(spawnerMod.pulseSpeed.get())
                     : 1.0f;
 
+            int labelsDrawn = 0;
             for (SpawnerHighlight item : spawners) {
-                int outlineArgb = ColorUtil.withAlpha(item.rgb(), baseOutlineAlpha * pulseMul);
-                int fillArgb = ColorUtil.withAlpha(item.rgb(), baseFillAlpha * pulseMul);
+                float cacheMul = item.loaded() ? 1.0f : 0.80f;
+                float strokeW = distScale ? Math.min(6.5f, baseWidth + (float) (item.distance() / 160.0)) : baseWidth;
+                int outlineArgb = ColorUtil.withAlpha(item.rgb(), baseOutlineAlpha * pulseMul * cacheMul);
+                int fillArgb = ColorUtil.withAlpha(item.rgb(), baseFillAlpha * pulseMul * cacheMul);
 
                 switch (mode) {
-                    case BOTH, PULSE -> emitBox(target, item.box(), outlineArgb, fillArgb, lineWidth, true, true);
-                    case OUTLINE -> emitBox(target, item.box(), outlineArgb, 0, lineWidth, true, false);
-                    case FILL -> emitBox(target, item.box(), 0, fillArgb, lineWidth, false, true);
+                    case BOTH, PULSE, BEACON -> emitBox(target, item.box(), outlineArgb, fillArgb, strokeW, true, true);
+                    case OUTLINE -> emitBox(target, item.box(), outlineArgb, 0, strokeW, true, false);
+                    case FILL -> emitBox(target, item.box(), 0, fillArgb, strokeW, false, true);
                     case CORNERS -> {
                         if (baseFillAlpha > 0.01f) {
-                            emitBox(target, item.box(), 0, fillArgb, lineWidth, false, true);
+                            emitBox(target, item.box(), 0, fillArgb, strokeW, false, true);
                         }
                         if (baseOutlineAlpha > 0.01f) {
-                            emitCorners(target, item.box(), outlineArgb, lineWidth);
+                            emitCorners(target, item.box(), outlineArgb, strokeW);
                         }
                     }
-                    case BEACON -> {
-                        emitBox(target, item.box(), outlineArgb, fillArgb, lineWidth, true, true);
-                        emitBeaconColumn(target, item.box(), item.rgb(), baseOutlineAlpha, baseFillAlpha, lineWidth);
-                    }
+                }
+
+                if (drawBeams) {
+                    emitBeaconColumn(target, item.box(), item.rgb(), baseOutlineAlpha * cacheMul, baseFillAlpha * cacheMul, strokeW, beamH, 0.24);
+                }
+
+                if (drawLabels && labelsDrawn < MAX_SPAWNER_LABELS) {
+                    float scale = computeTextScale(item.distance()) * 1.1f;
+                    int labelArgb = ColorUtil.withAlpha(ColorUtil.brighten(item.rgb(), 0.42f), 1.0f);
+                    Vec3 labelPos = new Vec3(item.center().x, item.box().maxY + 0.75 + Math.min(3.5, item.distance() * 0.015), item.center().z);
+                    target.addText(labelPos, item.label(), TextGizmo.Style.forColorAndCentered(labelArgb).withScale(scale));
+                    labelsDrawn++;
                 }
 
                 if (drawRing && baseOutlineAlpha > 0.01f) {
                     int ringColor = ColorUtil.withAlpha(item.rgb(), Math.min(1.0f, baseOutlineAlpha * 0.72f));
                     new CircleGizmo(item.center(), item.activationRadius(), CircleGizmo.Plane.XZ,
-                            GizmoStyle.stroke(ringColor, Math.max(1.25f, lineWidth * 0.8f)))
+                            GizmoStyle.stroke(ringColor, Math.max(1.25f, strokeW * 0.8f)))
                             .emit(target, 1.0f);
                 }
 
                 if (drawTracers && tracerAlpha > 0.01f) {
-                    int tracerArgb = ColorUtil.withAlpha(item.rgb(), tracerAlpha);
-                    target.addLine(tracerOrigin, item.center(), tracerArgb, Math.max(1.0f, lineWidth * 0.8f));
+                    int tracerArgb = ColorUtil.withAlpha(item.rgb(), tracerAlpha * cacheMul);
+                    target.addLine(tracerOrigin, item.center(), tracerArgb, Math.max(1.0f, strokeW * 0.8f));
                 }
             }
         }
@@ -350,6 +391,15 @@ public final class FinderRenderer {
         if (!alwaysOnTopPrimitives.isEmpty()) {
             alwaysOnTopPrimitives.submit(context.submitNodeCollector(), context.levelState().cameraRenderState, true);
         }
+    }
+
+    private static double computeDistanceExpansion(double dist) {
+        if (dist <= 48.0) return 0.0;
+        return Math.min(1.35, (dist - 48.0) * 0.0065);
+    }
+
+    private static float computeTextScale(double dist) {
+        return (float) Math.clamp(0.42 + dist * 0.0085, 0.42, 3.6);
     }
 
     private static void emitBox(GizmoPrimitives out, AABB box, int outlineArgb, int fillArgb, float width, boolean stroke, boolean fill) {
@@ -371,9 +421,9 @@ public final class FinderRenderer {
     private static void emitCorners(GizmoPrimitives out, AABB b, int argb, float width) {
         double minX = b.minX, minY = b.minY, minZ = b.minZ;
         double maxX = b.maxX, maxY = b.maxY, maxZ = b.maxZ;
-        double lx = Math.min(0.28, (maxX - minX) * 0.30);
-        double ly = Math.min(0.28, (maxY - minY) * 0.30);
-        double lz = Math.min(0.28, (maxZ - minZ) * 0.30);
+        double lx = Math.min(0.45, (maxX - minX) * 0.30);
+        double ly = Math.min(0.45, (maxY - minY) * 0.30);
+        double lz = Math.min(0.45, (maxZ - minZ) * 0.30);
 
         double[] xs = {minX, maxX};
         double[] ys = {minY, maxY};
@@ -421,43 +471,42 @@ public final class FinderRenderer {
         }
     }
 
-    private static void emitBeaconColumn(GizmoPrimitives out, AABB box, int rgb, float outlineAlpha, float fillAlpha, float width) {
+    private static void emitBeaconColumn(GizmoPrimitives out, AABB box, int rgb, float outlineAlpha, float fillAlpha, float width, double height, double halfWidth) {
         Vec3 c = box.getCenter();
-        double half = 0.22;
         double y0 = box.maxY;
-        double y1 = box.maxY + 48.0;
+        double y1 = box.maxY + Math.max(8.0, height);
 
-        AABB beamBox = new AABB(c.x - half, y0, c.z - half, c.x + half, y1, c.z + half);
-        int beamFill = ColorUtil.withAlpha(rgb, Math.clamp(fillAlpha * 0.65f, 0.04f, 0.45f));
-        int beamOutline = ColorUtil.withAlpha(rgb, Math.clamp(outlineAlpha * 0.65f, 0.1f, 0.85f));
+        AABB beamBox = new AABB(c.x - halfWidth, y0, c.z - halfWidth, c.x + halfWidth, y1, c.z + halfWidth);
+        int beamFill = ColorUtil.withAlpha(rgb, Math.clamp(fillAlpha * 0.65f, 0.05f, 0.42f));
+        int beamOutline = ColorUtil.withAlpha(rgb, Math.clamp(outlineAlpha * 0.72f, 0.14f, 0.88f));
         emitBox(out, beamBox, beamOutline, beamFill, Math.max(1.0f, width * 0.65f), outlineAlpha > 0.01f, fillAlpha > 0.01f);
     }
 
-    private static AABB createBlockBox(BlockPos pos, double inset) {
-        double i = Math.clamp(inset, 0.0, 0.4);
+    private static AABB createBlockBox(BlockPos pos, double inset, double expand) {
+        double delta = Math.clamp(inset, 0.0, 0.4) - expand;
         return new AABB(
-                pos.getX() + i, pos.getY() + i, pos.getZ() + i,
-                pos.getX() + 1.0 - i, pos.getY() + 1.0 - i, pos.getZ() + 1.0 - i
+                pos.getX() + delta, pos.getY() + delta, pos.getZ() + delta,
+                pos.getX() + 1.0 - delta, pos.getY() + 1.0 - delta, pos.getZ() + 1.0 - delta
         );
     }
 
-    private static AABB createMergedBox(BlockPos a, BlockPos b, double inset) {
-        double i = Math.clamp(inset, 0.0, 0.4);
-        double minX = Math.min(a.getX(), b.getX()) + i;
-        double minY = Math.min(a.getY(), b.getY()) + i;
-        double minZ = Math.min(a.getZ(), b.getZ()) + i;
-        double maxX = Math.max(a.getX(), b.getX()) + 1.0 - i;
-        double maxY = Math.max(a.getY(), b.getY()) + 1.0 - i;
-        double maxZ = Math.max(a.getZ(), b.getZ()) + 1.0 - i;
+    private static AABB createMergedBox(BlockPos a, BlockPos b, double inset, double expand) {
+        double delta = Math.clamp(inset, 0.0, 0.4) - expand;
+        double minX = Math.min(a.getX(), b.getX()) + delta;
+        double minY = Math.min(a.getY(), b.getY()) + delta;
+        double minZ = Math.min(a.getZ(), b.getZ()) + delta;
+        double maxX = Math.max(a.getX(), b.getX()) + 1.0 - delta;
+        double maxY = Math.max(a.getY(), b.getY()) + 1.0 - delta;
+        double maxZ = Math.max(a.getZ(), b.getZ()) + 1.0 - delta;
         return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
-    private static int resolveStorageColor(StorageFinderModule mod, int perTypeRgb, BlockPos pos, double distSq, double maxRange) {
+    private static int resolveStorageColor(StorageFinderModule mod, int perTypeRgb, BlockPos pos, double dist, double maxRange) {
         return switch (mod.colorMode.get()) {
             case PER_TYPE -> perTypeRgb;
             case UNIFIED -> mod.unifiedColor.getRgb();
             case DISTANCE -> {
-                float t = (float) Math.clamp(Math.sqrt(distSq) / Math.max(1.0, maxRange), 0.0, 1.0);
+                float t = (float) Math.clamp(dist / Math.max(1.0, maxRange), 0.0, 1.0);
                 yield ColorUtil.lerpRgb(mod.unifiedColor.getRgb(), mod.farColor.getRgb(), t);
             }
             case RAINBOW -> {
@@ -467,11 +516,11 @@ public final class FinderRenderer {
         };
     }
 
-    private static int resolveSpawnerColor(SpawnerFinderModule mod, int customRgb, BlockPos pos, double distSq, double maxRange) {
+    private static int resolveSpawnerColor(SpawnerFinderModule mod, int customRgb, BlockPos pos, double dist, double maxRange) {
         return switch (mod.colorMode.get()) {
             case CUSTOM, MOB_TYPE -> customRgb;
             case DISTANCE -> {
-                float t = (float) Math.clamp(Math.sqrt(distSq) / Math.max(1.0, maxRange), 0.0, 1.0);
+                float t = (float) Math.clamp(dist / Math.max(1.0, maxRange), 0.0, 1.0);
                 yield ColorUtil.lerpRgb(mod.spawnerColor.getRgb(), mod.farColor.getRgb(), t);
             }
             case RAINBOW -> {
@@ -481,30 +530,9 @@ public final class FinderRenderer {
         };
     }
 
-    private static int resolveMobSpawnerColor(ClientLevel level, SpawnerBlockEntity spawnerBe, BlockPos pos, int fallback) {
-        try {
-            Entity entity = spawnerBe.getSpawner().getOrCreateDisplayEntity(level, pos);
-            return entityColorFromEntity(entity, fallback);
-        } catch (Exception ignored) {
-            return fallback;
-        }
-    }
-
-    private static int resolveTrialSpawnerColor(ClientLevel level, TrialSpawnerBlockEntity trialBe, int fallback) {
-        try {
-            Entity entity = trialBe.getTrialSpawner().getStateData()
-                    .getOrCreateDisplayEntity(trialBe.getTrialSpawner(), level, trialBe.getState());
-            return entityColorFromEntity(entity, fallback);
-        } catch (Exception ignored) {
-            return fallback;
-        }
-    }
-
-    private static int entityColorFromEntity(Entity entity, int fallback) {
-        if (entity == null) return fallback;
-        Identifier key = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
-        if (key == null) return fallback;
-        return switch (key.getPath()) {
+    private static int mobKeyColor(String mobKey, int fallback) {
+        if (mobKey == null || mobKey.isEmpty()) return fallback;
+        return switch (mobKey) {
             case "zombie", "husk", "drowned", "zombie_villager" -> 0x4ADE80;
             case "skeleton", "stray", "bogged", "wither_skeleton" -> 0xE2E8F0;
             case "spider" -> 0xEF4444;
@@ -519,7 +547,7 @@ public final class FinderRenderer {
     }
 
     private static int dyeColorToRgb(DyeColor dye) {
-        if (dye == null) return 0x9768B8; // Default undyed shulker purple
+        if (dye == null) return 0x9768B8;
         return switch (dye) {
             case WHITE -> 0xF9FFFE;
             case ORANGE -> 0xF9801D;
