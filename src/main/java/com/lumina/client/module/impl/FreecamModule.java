@@ -24,6 +24,8 @@ public class FreecamModule extends Module {
     public final NumberSetting smoothness;
 
     public final BooleanSetting disableCaveCulling;
+    public final BooleanSetting nightVision;
+    public final BooleanSetting clearFog;
     public final BooleanSetting preventInteractions;
     public final BooleanSetting disableOnDamage;
     public final BooleanSetting showBodyMarker;
@@ -44,7 +46,9 @@ public class FreecamModule extends Module {
         sprintMultiplier = numSetting("sprint_mult", "Sprint Boost", "Speed multiplier while holding Sprint.", "Movement", 2.5, 1.0, 5.0, 0.1, 1, "x");
         smoothness = numSetting("smoothness", "Glide Smoothness", "Higher values add smooth cinematic inertia; 0% stops instantly.", "Movement", 40, 0, 90, 5, 0, "%");
 
-        disableCaveCulling = boolSetting("no_cave_cull", "Disable Cave Culling", "Render underground caves and rooms clearly while flying through solid blocks.", "Behavior", true);
+        disableCaveCulling = boolSetting("no_cave_cull", "Underground Cave X-Ray", "Disable cave culling (Vanilla & Sodium) so you see caves & rooms around you underground.", "Underground Vision", true);
+        nightVision = boolSetting("night_vision", "Underground Fullbright", "Light up pitch-black caves, tunnels, and underground bases while in Freecam.", "Underground Vision", true);
+        clearFog = boolSetting("clear_fog", "Clear Fog & Liquids", "Remove lava, water, darkness, and cave fog while scouting in Freecam.", "Underground Vision", true);
         preventInteractions = boolSetting("prevent_interact", "Block Interactions", "Prevent accidental breaking, placing, or attacking at your parked body.", "Behavior", true);
         disableOnDamage = boolSetting("disable_on_damage", "Snap Back on Damage", "Automatically exit Freecam if your player takes damage.", "Behavior", true);
         showBodyMarker = boolSetting("body_marker", "Body Return Marker", "Highlight your parked body with a 3D box and distance label.", "Visuals", true);

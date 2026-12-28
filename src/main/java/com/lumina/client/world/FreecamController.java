@@ -19,6 +19,8 @@ public class FreecamController {
     private float yaw = 0.0f;
     private float pitch = 0.0f;
     private float lastPlayerHealth = -1.0f;
+    private boolean savedSmartCull = true;
+    private boolean smartCullOverridden = false;
 
     private Input capturedInput = Input.EMPTY;
 
@@ -40,6 +42,7 @@ public class FreecamController {
         this.lastPlayerHealth = player.getHealth();
         this.capturedInput = Input.EMPTY;
         this.active = true;
+        applySmartCull(mc);
         return true;
     }
 
@@ -48,6 +51,39 @@ public class FreecamController {
         this.velocity = Vec3.ZERO;
         this.capturedInput = Input.EMPTY;
         this.lastPlayerHealth = -1.0f;
+        restoreSmartCull(Minecraft.getInstance());
+    }
+
+    private void applySmartCull(Minecraft mc) {
+        if (mc == null) return;
+        boolean wantDisable = shouldDisableCaveCulling();
+        if (wantDisable) {
+            if (!smartCullOverridden) {
+                savedSmartCull = mc.smartCull;
+                smartCullOverridden = true;
+            }
+            if (mc.smartCull) {
+                mc.smartCull = false;
+                invalidateOcclusion(mc);
+            } else {
+                invalidateOcclusion(mc);
+            }
+        } else {
+            restoreSmartCull(mc);
+        }
+    }
+
+    private void restoreSmartCull(Minecraft mc) {
+        if (mc == null || !smartCullOverridden) return;
+        mc.smartCull = savedSmartCull;
+        smartCullOverridden = false;
+        invalidateOcclusion(mc);
+    }
+
+    private static void invalidateOcclusion(Minecraft mc) {
+        if (mc != null && mc.levelRenderer != null && mc.levelRenderer.sectionOcclusionGraph() != null) {
+            mc.levelRenderer.sectionOcclusionGraph().invalidate();
+        }
     }
 
     public void captureInput(Input input) {
@@ -75,6 +111,14 @@ public class FreecamController {
         if (mc.player == null || mc.level == null) {
             mod.setEnabled(false);
             return;
+        }
+
+        // Keep cave culling synced live if toggled in ClickGUI while active
+        boolean wantNoCull = mod.disableCaveCulling.get();
+        if (wantNoCull && mc.smartCull) {
+            applySmartCull(mc);
+        } else if (!wantNoCull && smartCullOverridden) {
+            restoreSmartCull(mc);
         }
 
         // Auto-disable on damage
@@ -157,6 +201,18 @@ public class FreecamController {
         if (!active) return false;
         FreecamModule mod = LuminaClient.getInstance().getModuleManager().get(FreecamModule.class);
         return mod != null && mod.disableCaveCulling.get();
+    }
+
+    public boolean shouldUseNightVision() {
+        if (!active) return false;
+        FreecamModule mod = LuminaClient.getInstance().getModuleManager().get(FreecamModule.class);
+        return mod != null && mod.nightVision.get();
+    }
+
+    public boolean shouldClearFog() {
+        if (!active) return false;
+        FreecamModule mod = LuminaClient.getInstance().getModuleManager().get(FreecamModule.class);
+        return mod != null && mod.clearFog.get();
     }
 
     public boolean shouldPreventInteractions() {

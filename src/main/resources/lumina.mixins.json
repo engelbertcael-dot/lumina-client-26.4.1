@@ -6,9 +6,12 @@
   "client": [
     "CameraMixin",
     "EntityMixin",
+    "FogRendererMixin",
     "GameRendererMixin",
     "KeyboardInputMixin",
-    "MinecraftMixin"
+    "LightmapRenderStateExtractorMixin",
+    "MinecraftMixin",
+    "ScreenEffectRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -5,12 +5,14 @@ import com.lumina.client.world.FreecamController;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(Camera.class)
 public abstract class CameraMixin {
@@ -46,6 +48,16 @@ public abstract class CameraMixin {
         state.isFirstPerson = false;
         if (freecam.shouldDisableCaveCulling()) {
             state.smartCull = false;
+        }
+    }
+
+    @Inject(method = "calculateFogType", at = @At("HEAD"), cancellable = true)
+    private void lumina$clearFreecamFogType(CallbackInfoReturnable<FogType> cir) {
+        LuminaClient client = LuminaClient.getInstance();
+        if (client == null) return;
+        FreecamController freecam = client.getFreecamController();
+        if (freecam != null && freecam.shouldClearFog()) {
+            cir.setReturnValue(FogType.NONE);
         }
     }
 }
