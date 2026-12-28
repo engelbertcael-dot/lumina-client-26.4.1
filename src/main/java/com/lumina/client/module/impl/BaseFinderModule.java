@@ -47,6 +47,8 @@ public class BaseFinderModule extends Module {
 
     // Detection Settings
     public final ModeSetting<ConfidenceTier> minConfidence;
+    public final BooleanSetting onlyBelowMaxY;
+    public final NumberSetting maxYLevel;
     public final NumberSetting minDepthBelowSurface;
     public final BooleanSetting deepBlockScan;
     public final BooleanSetting filterNaturalStructures;
@@ -96,6 +98,9 @@ public class BaseFinderModule extends Module {
 
         // Detection
         minConfidence = modeSetting("min_confidence", "Min Confidence", "Only mark suspected bases at or above this confidence level.", "Detection", ConfidenceTier.POSSIBLE);
+        onlyBelowMaxY = boolSetting("only_below_y", "Only Below Max Y", "Only detect and highlight bases located below the Max Y Level (default Y < 0).", "Detection", true);
+        maxYLevel = numSetting("max_y_level", "Max Y Level", "Only highlight bases strictly below this Y coordinate (0 = below Y 0 / deepslate).", "Detection", 0, -60, 320, 1, 0, "")
+                .visibleWhen(onlyBelowMaxY::get);
         minDepthBelowSurface = numSetting("min_depth", "Min Depth Underground", "Minimum blocks below surface terrain to count as an underground base.", "Detection", 8, 3, 96, 1, 0, "m");
         deepBlockScan = boolSetting("deep_block_scan", "Deep Block Scan", "Also scan underground chunks for Crafting Tables, Beds, Anvils, Portals, Pistons, Observers & Farmland.", "Detection", true);
         filterNaturalStructures = boolSetting("filter_natural", "Filter Dungeons & Trials", "Discount natural dungeon/trial-chamber chests unless player-only blocks are present.", "Detection", true);

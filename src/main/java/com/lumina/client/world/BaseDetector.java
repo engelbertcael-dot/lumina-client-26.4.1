@@ -304,6 +304,8 @@ public class BaseDetector {
     private void rebuildSuspectedBases(Minecraft mc, BaseFinderModule mod) {
         dirty = false;
         int minDepth = mod.minDepthBelowSurface.getInt();
+        boolean limitY = mod.onlyBelowMaxY.get();
+        int maxYLimit = mod.maxYLevel.getInt();
         boolean filterNatural = mod.filterNaturalStructures.get();
         boolean keepUnloaded = mod.rememberUnloaded.get();
         int minRequiredScore = mod.minConfidence.get().minScore;
@@ -323,6 +325,7 @@ public class BaseDetector {
             if (!isLoaded && !keepUnloaded) continue;
 
             for (Clue clue : entry.getValue()) {
+                if (limitY && clue.pos().getY() >= maxYLimit) continue;
                 if (clue.depthBelowSurface() < minDepth) continue;
                 undergroundClues.add(clue);
             }
@@ -420,6 +423,7 @@ public class BaseDetector {
 
             Vec3 center = new Vec3(sumX / cluster.size(), sumY / cluster.size(), sumZ / cluster.size());
             BlockPos anchor = BlockPos.containing(center);
+            if (limitY && anchor.getY() >= maxYLimit) continue;
             int surfY = maxSurfaceY == Integer.MIN_VALUE ? anchor.getY() + minDepth : maxSurfaceY;
             int depth = Math.max(0, surfY - anchor.getY());
             if (depth < minDepth) continue;

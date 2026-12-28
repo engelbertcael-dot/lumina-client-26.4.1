@@ -66,7 +66,7 @@ public class LuminaClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         instance = this;
-        LOGGER.info("Initializing Lumina Client 2.5.0 for Minecraft 26.4.1");
+        LOGGER.info("Initializing Lumina Client 2.5.1 for Minecraft 26.4.1");
 
         discoveryCache = new WorldDiscoveryCache();
         soundTracker = new SoundTracker();
