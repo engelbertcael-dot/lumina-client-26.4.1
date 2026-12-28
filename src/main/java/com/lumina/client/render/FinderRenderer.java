@@ -1,10 +1,12 @@
 package com.lumina.client.render;
 
 import com.lumina.client.LuminaClient;
+import com.lumina.client.module.impl.FreecamModule;
 import com.lumina.client.module.impl.SoundFinderModule;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.util.ColorUtil;
+import com.lumina.client.world.FreecamController;
 import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionContext;
@@ -12,6 +14,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelSubmitContext;
 import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gizmos.CircleGizmo;
@@ -82,11 +85,20 @@ public final class FinderRenderer {
     ) {
     }
 
+    private record BodyMarkerHighlight(
+            AABB box,
+            Vec3 topCenter,
+            int rgb,
+            double distance
+    ) {
+    }
+
     private static volatile List<StorageHighlight> extractedStorages = List.of();
     private static volatile List<SpawnerHighlight> extractedSpawners = List.of();
     private static volatile List<StashHighlight> extractedStashes = List.of();
     private static volatile List<SoundPingHighlight> extractedSoundPings = List.of();
     private static volatile List<SoundHotspotHighlight> extractedSoundHotspots = List.of();
+    private static volatile BodyMarkerHighlight extractedBodyMarker = null;
     private static volatile Vec3 extractedTracerOrigin = Vec3.ZERO;
 
     private FinderRenderer() {
@@ -105,20 +117,24 @@ public final class FinderRenderer {
             extractedStashes = List.of();
             extractedSoundPings = List.of();
             extractedSoundHotspots = List.of();
+            extractedBodyMarker = null;
             return;
         }
 
         WorldDiscoveryCache cache = LuminaClient.getInstance().getDiscoveryCache();
         SoundTracker soundTracker = LuminaClient.getInstance().getSoundTracker();
+        FreecamController freecam = LuminaClient.getInstance().getFreecamController();
         StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
         SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
         SoundFinderModule soundMod = LuminaClient.getInstance().getModuleManager().get(SoundFinderModule.class);
+        FreecamModule freecamMod = LuminaClient.getInstance().getModuleManager().get(FreecamModule.class);
 
         boolean showStorage = storageMod != null && storageMod.isEnabled();
         boolean showSpawner = spawnerMod != null && spawnerMod.isEnabled();
         boolean showSound = soundMod != null && soundMod.isEnabled();
+        boolean showBody = freecam != null && freecam.isActive() && freecamMod != null && freecamMod.showBodyMarker.get();
 
-        if (!showStorage && !showSpawner && !showSound) {
+        if (!showStorage && !showSpawner && !showSound && !showBody) {
             if (storageMod != null) storageMod.setLastFoundCount(0);
             if (spawnerMod != null) spawnerMod.setLastFoundCount(0);
             extractedStorages = List.of();
@@ -126,6 +142,7 @@ public final class FinderRenderer {
             extractedStashes = List.of();
             extractedSoundPings = List.of();
             extractedSoundHotspots = List.of();
+            extractedBodyMarker = null;
             return;
         }
 
@@ -292,6 +309,21 @@ public final class FinderRenderer {
             extractedSoundPings = List.of();
             extractedSoundHotspots = List.of();
         }
+
+        // Extract Freecam parked-body return marker
+        if (showBody) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player != null) {
+                AABB playerBox = mc.player.getBoundingBox();
+                Vec3 top = new Vec3((playerBox.minX + playerBox.maxX) * 0.5, playerBox.maxY + 0.45, (playerBox.minZ + playerBox.maxZ) * 0.5);
+                double dist = camPos.distanceTo(mc.player.getEyePosition());
+                extractedBodyMarker = new BodyMarkerHighlight(playerBox, top, freecamMod.bodyMarkerColor.getRgb(), dist);
+            } else {
+                extractedBodyMarker = null;
+            }
+        } else {
+            extractedBodyMarker = null;
+        }
     }
 
     private static void onBeforeGizmos(LevelSubmitContext context) {
@@ -304,10 +336,12 @@ public final class FinderRenderer {
         List<StashHighlight> stashes = extractedStashes;
         List<SoundPingHighlight> soundPings = extractedSoundPings;
         List<SoundHotspotHighlight> soundHotspots = extractedSoundHotspots;
+        BodyMarkerHighlight bodyMarker = extractedBodyMarker;
 
         if (((storages.isEmpty() && stashes.isEmpty()) || storageMod == null || !storageMod.isEnabled())
                 && (spawners.isEmpty() || spawnerMod == null || !spawnerMod.isEnabled())
-                && ((soundPings.isEmpty() && soundHotspots.isEmpty()) || soundMod == null || !soundMod.isEnabled())) {
+                && ((soundPings.isEmpty() && soundHotspots.isEmpty()) || soundMod == null || !soundMod.isEnabled())
+                && bodyMarker == null) {
             return;
         }
 
@@ -549,6 +583,19 @@ public final class FinderRenderer {
                     int tracerArgb = ColorUtil.withAlpha(hotspot.rgb(), tracerAlpha);
                     target.addLine(tracerOrigin, hotspot.center(), tracerArgb, Math.max(1.0f, strokeW * 0.8f));
                 }
+            }
+        }
+
+        // Render Freecam parked-body return marker
+        if (bodyMarker != null) {
+            int outlineArgb = ColorUtil.withAlpha(bodyMarker.rgb(), 0.92f);
+            int fillArgb = ColorUtil.withAlpha(bodyMarker.rgb(), 0.16f);
+            emitBox(alwaysOnTopPrimitives, bodyMarker.box(), outlineArgb, fillArgb, 2.2f, true, true);
+            if (bodyMarker.distance() > 2.0) {
+                float scale = computeTextScale(bodyMarker.distance());
+                String label = "BODY • " + Math.round(bodyMarker.distance()) + "m";
+                alwaysOnTopPrimitives.addText(bodyMarker.topCenter(), label,
+                        TextGizmo.Style.forColorAndCentered(ColorUtil.withAlpha(ColorUtil.brighten(bodyMarker.rgb(), 0.35f), 1.0f)).withScale(scale));
             }
         }
 

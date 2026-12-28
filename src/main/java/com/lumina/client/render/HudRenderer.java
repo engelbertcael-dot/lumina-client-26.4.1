@@ -4,11 +4,13 @@ import com.lumina.client.LuminaClient;
 import com.lumina.client.gui.UiDraw;
 import com.lumina.client.module.Module;
 import com.lumina.client.module.impl.ClickGuiModule;
+import com.lumina.client.module.impl.FreecamModule;
 import com.lumina.client.module.impl.HudModule;
 import com.lumina.client.module.impl.SoundFinderModule;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.util.ColorUtil;
+import com.lumina.client.world.FreecamController;
 import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
@@ -57,7 +59,7 @@ public final class HudRenderer {
         // Top-left watermark pill with active keybind hint
         if (hud.showWatermark.get()) {
             String title = "LUMINA";
-            String ver = "2.1";
+            String ver = "2.2";
             String keyHint = "[" + LuminaClient.getInstance().getOpenGuiKeyName() + "]";
             int padX = 7;
             int w = padX * 2 + font.width(title) + 5 + font.width(ver) + 6 + font.width(keyHint) + 4;
@@ -77,6 +79,26 @@ public final class HudRenderer {
             g.text(font, keyHint, tx, leftY + 5, ColorUtil.withAlpha(theme.textMuted, 0.85f), false);
 
             leftY += h + 5;
+        }
+
+        // Active Freecam camera-coordinates banner
+        FreecamController freecam = LuminaClient.getInstance().getFreecamController();
+        FreecamModule freecamMod = LuminaClient.getInstance().getModuleManager().get(FreecamModule.class);
+        if (freecam != null && freecam.isActive() && freecamMod != null) {
+            Vec3 fcPos = freecam.getPosition();
+            int dist = (int) Math.round(fcPos.distanceTo(mc.player.getEyePosition()));
+            String fcText = String.format("FREECAM  %d, %d, %d  (%dm from body)",
+                    (int) Math.floor(fcPos.x), (int) Math.floor(fcPos.y), (int) Math.floor(fcPos.z), dist);
+            int fcW = font.width(fcText) + 16;
+            int fcH = 16;
+            int fcColor = freecamMod.bodyMarkerColor.getRgb();
+            if (bgAlpha > 0.02f) {
+                UiDraw.fillRounded(g, 8, leftY, fcW, fcH, 4, ColorUtil.withAlpha(theme.bgBase, bgAlpha));
+                UiDraw.outlineRounded(g, 8, leftY, fcW, fcH, 4, ColorUtil.withAlpha(fcColor, 0.72f));
+            }
+            UiDraw.fillRounded(g, 10, leftY + 3, 2, fcH - 6, 1, ColorUtil.withAlpha(fcColor, 1.0f));
+            g.text(font, fcText, 16, leftY + 4, ColorUtil.withAlpha(ColorUtil.brighten(fcColor, 0.35f), 1.0f), false);
+            leftY += fcH + 5;
         }
 
         // Nearest-Target Directional Compass Radar

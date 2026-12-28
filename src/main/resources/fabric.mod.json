@@ -14,6 +14,9 @@
       "com.lumina.client.LuminaClient"
     ]
   },
+  "mixins": [
+    "lumina.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=${loader_version}",
     "minecraft": ["26.4", "26.4.1"],

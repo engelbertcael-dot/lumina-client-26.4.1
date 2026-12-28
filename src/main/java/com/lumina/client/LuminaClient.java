@@ -5,12 +5,14 @@ import com.lumina.client.gui.ClickGuiScreen;
 import com.lumina.client.module.Module;
 import com.lumina.client.module.ModuleManager;
 import com.lumina.client.module.impl.ClickGuiModule;
+import com.lumina.client.module.impl.FreecamModule;
 import com.lumina.client.module.impl.HudModule;
 import com.lumina.client.module.impl.SoundFinderModule;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.render.FinderRenderer;
 import com.lumina.client.render.HudRenderer;
+import com.lumina.client.world.FreecamController;
 import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -47,6 +49,7 @@ public class LuminaClient implements ClientModInitializer {
     private ClickGuiModule clickGuiModule;
     private WorldDiscoveryCache discoveryCache;
     private SoundTracker soundTracker;
+    private FreecamController freecamController;
     private KeyMapping openGuiKey;
 
     private final Set<Integer> pressedModuleKeys = new HashSet<>();
@@ -60,15 +63,17 @@ public class LuminaClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         instance = this;
-        LOGGER.info("Initializing Lumina Client 2.1.0 for Minecraft 26.4.1");
+        LOGGER.info("Initializing Lumina Client 2.2.0 for Minecraft 26.4.1");
 
         discoveryCache = new WorldDiscoveryCache();
         soundTracker = new SoundTracker();
+        freecamController = new FreecamController();
 
         moduleManager = new ModuleManager();
         moduleManager.register(new StorageFinderModule());
         moduleManager.register(new SpawnerFinderModule());
         moduleManager.register(new SoundFinderModule());
+        moduleManager.register(new FreecamModule());
         moduleManager.register(new HudModule());
         clickGuiModule = moduleManager.register(new ClickGuiModule());
 
@@ -122,6 +127,7 @@ public class LuminaClient implements ClientModInitializer {
                                 .then(ClientCommands.literal("storagefinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), StorageFinderModule.class)))
                                 .then(ClientCommands.literal("spawnerfinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), SpawnerFinderModule.class)))
                                 .then(ClientCommands.literal("soundfinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), SoundFinderModule.class)))
+                                .then(ClientCommands.literal("freecam").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), FreecamModule.class)))
                                 .then(ClientCommands.literal("hud").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), HudModule.class)))
                         )
         ));
@@ -198,6 +204,7 @@ public class LuminaClient implements ClientModInitializer {
     private void onClientTick(Minecraft mc) {
         discoveryCache.onClientTick(mc);
         soundTracker.onClientTick(mc);
+        freecamController.onClientTick(mc);
 
         if (pendingOpenGui) {
             pendingOpenGui = false;
@@ -291,6 +298,10 @@ public class LuminaClient implements ClientModInitializer {
 
     public SoundTracker getSoundTracker() {
         return soundTracker;
+    }
+
+    public FreecamController getFreecamController() {
+        return freecamController;
     }
 
     public boolean matchesOpenGuiKey(KeyEvent event) {

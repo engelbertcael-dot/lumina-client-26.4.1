@@ -66,7 +66,7 @@ public class ConfigManager {
                         continue;
                     }
                     JsonObject modObj = modulesObj.getAsJsonObject(module.getId());
-                    if (modObj.has("enabled") && module.isToggleable()) {
+                    if (modObj.has("enabled") && module.isToggleable() && !module.getId().equals("freecam")) {
                         module.setEnabled(modObj.get("enabled").getAsBoolean());
                     }
                     if (modObj.has("keyCode")) {
