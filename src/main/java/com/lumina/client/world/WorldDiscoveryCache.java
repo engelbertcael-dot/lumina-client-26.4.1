@@ -368,7 +368,7 @@ public class WorldDiscoveryCache {
         Set<BlockPos> seenDouble = new HashSet<>();
         for (List<CachedStorage> list : storageByChunk.values()) {
             for (CachedStorage s : list) {
-                if (!mod.isKindEnabled(s.kind())) continue;
+                if (!isStorageAllowed(s, mod)) continue;
                 if (s.kind() == StorageKind.CHEST && s.connectedPos() != null) {
                     if (seenDouble.contains(s.pos())) continue;
                     seenDouble.add(s.pos());
@@ -484,7 +484,7 @@ public class WorldDiscoveryCache {
         double bestDistSq = Double.MAX_VALUE;
         for (List<CachedStorage> list : storageByChunk.values()) {
             for (CachedStorage s : list) {
-                if (mod != null && !mod.isKindEnabled(s.kind())) continue;
+                if (mod != null && !isStorageAllowed(s, mod)) continue;
                 double d = origin.distanceToSqr(s.center());
                 if (d < bestDistSq) {
                     bestDistSq = d;
@@ -493,6 +493,14 @@ public class WorldDiscoveryCache {
             }
         }
         return best;
+    }
+
+    private static boolean isStorageAllowed(CachedStorage s, StorageFinderModule mod) {
+        if (!mod.isKindEnabled(s.kind())) return false;
+        if (mod.onlyUnderground.get() && s.depthBelowSurface() < mod.minUndergroundDepth.getInt()) {
+            return false;
+        }
+        return true;
     }
 
     public CachedSpawner findNearestSpawner(Vec3 origin, SpawnerFinderModule mod) {

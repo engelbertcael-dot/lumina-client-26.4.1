@@ -132,8 +132,8 @@ public class StorageFinderModule extends Module {
                 .visibleWhen(surfaceLocator::get);
         surfaceBeamHeight = numSetting("surface_beam_h", "Above-Surface Height", "How high above the ground surface beams extend into the sky.", "Above Ground", 48, 8, 160, 4, 0, "m")
                 .visibleWhen(() -> surfaceLocator.get() && surfaceBeams.get());
-        onlyUnderground = boolSetting("only_underground", "Underground Only", "Ignore surface chests/villages and only highlight buried underground storage.", "Above Ground", false);
-        minUndergroundDepth = numSetting("min_depth", "Min Depth", "Minimum blocks below the surface required when Underground Only is enabled.", "Above Ground", 6, 2, 120, 2, 0, "m")
+        onlyUnderground = boolSetting("ignore_above_ground", "Ignore Above Ground", "Do not highlight above-ground/surface storage; only highlight buried underground storage.", "Above Ground", true);
+        minUndergroundDepth = numSetting("min_depth", "Min Depth Underground", "Minimum blocks below surface terrain required to count as underground storage.", "Above Ground", 6, 2, 120, 1, 0, "m")
                 .visibleWhen(onlyUnderground::get);
         horizontalRange = boolSetting("horizontal_range", "Horizontal (XZ) Range", "Measure range horizontally so high-altitude Elytra flying still spots bedrock-level storage.", "Above Ground", true);
 

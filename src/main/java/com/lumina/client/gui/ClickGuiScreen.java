@@ -271,7 +271,7 @@ public class ClickGuiScreen extends Screen {
         int titleEnd = badgeX + 22 + font.width("LUMINA") + 6;
 
         // Version pill
-        String verText = "2.6 • 26.4.1";
+        String verText = "2.6.1 • 26.4.1";
         int verW = font.width(verText) + 10;
         UiDraw.fillRounded(g, titleEnd, wy + 10, verW, 14, 4, ColorUtil.withAlpha(accent, 0.18f * open));
         UiDraw.outlineRounded(g, titleEnd, wy + 10, verW, 14, 4, ColorUtil.withAlpha(accent, 0.42f * open));
