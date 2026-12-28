@@ -31,6 +31,11 @@ public class SpawnerFinderModule extends Module {
     public final BooleanSetting mobSpawners;
     public final BooleanSetting trialSpawners;
 
+    // Above Ground / Surface Projection
+    public final BooleanSetting surfaceLocator;
+    public final BooleanSetting surfaceRings;
+    public final BooleanSetting horizontalRange;
+
     // Long Range & Discovery
     public final NumberSetting maxRange;
     public final BooleanSetting rememberUnloaded;
@@ -75,6 +80,12 @@ public class SpawnerFinderModule extends Module {
 
         mobSpawners = boolSetting("mob_spawners", "Mob Spawners", "Highlight classic monster spawners.", "Targets", true);
         trialSpawners = boolSetting("trial_spawners", "Trial Spawners", "Highlight trial chamber spawners.", "Targets", true);
+
+        // Above Ground / Surface Projection
+        surfaceLocator = boolSetting("surface_locator", "Above-Ground Locator", "Project spawner beams & depth tags all the way up through the surface.", "Above Ground", true);
+        surfaceRings = boolSetting("surface_rings", "Surface Dig Rings", "Draw glowing target rings on the surface directly above underground spawners.", "Above Ground", true)
+                .visibleWhen(surfaceLocator::get);
+        horizontalRange = boolSetting("horizontal_range", "Horizontal (XZ) Range", "Measure range horizontally so high-altitude flight spots deep spawners.", "Above Ground", true);
 
         // Long Range
         maxRange = numSetting("max_range", "Max Range", "Maximum spawner locator range in blocks.", "Long Range", 640, 32, 2048, 16, 0, "m");

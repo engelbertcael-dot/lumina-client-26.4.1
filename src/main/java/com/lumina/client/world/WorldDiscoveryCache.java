@@ -30,6 +30,7 @@ import net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
@@ -65,6 +66,7 @@ public class WorldDiscoveryCache {
             BlockPos connectedPos,
             StorageKind kind,
             DyeColor shulkerDye,
+            int surfaceY,
             long chunkKey
     ) {
         public Vec3 center() {
@@ -77,6 +79,10 @@ public class WorldDiscoveryCache {
             }
             return Vec3.atCenterOf(pos);
         }
+
+        public int depthBelowSurface() {
+            return Math.max(0, surfaceY - pos.getY());
+        }
     }
 
     public record CachedSpawner(
@@ -85,21 +91,30 @@ public class WorldDiscoveryCache {
             String mobKey,
             String mobLabel,
             float activationRadius,
+            int surfaceY,
             long chunkKey
     ) {
         public Vec3 center() {
             return Vec3.atCenterOf(pos);
+        }
+
+        public int depthBelowSurface() {
+            return Math.max(0, surfaceY - pos.getY());
         }
     }
 
     public record StashCluster(
             Vec3 center,
             BlockPos anchor,
+            int surfaceY,
             int count,
             int chestCount,
             int shulkerCount,
             int dropperCount
     ) {
+        public int depthBelowSurface() {
+            return Math.max(0, surfaceY - anchor.getY());
+        }
     }
 
     private final Map<Long, List<CachedStorage>> storageByChunk = new ConcurrentHashMap<>();
@@ -188,11 +203,7 @@ public class WorldDiscoveryCache {
             SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
 
             int viewDist = Math.max(12, mc.options.renderDistance().get() + 2);
-            double desiredRange = Math.max(
-                    storageMod != null ? storageMod.maxRange.get() : 128,
-                    spawnerMod != null ? spawnerMod.maxRange.get() : 128
-            );
-            int radius = Math.min(48, Math.max(viewDist, (int) Math.ceil(desiredRange / 16.0) + 1));
+            int radius = Math.min(48, viewDist + 2);
 
             int centerX = mc.player.chunkPosition().x();
             int centerZ = mc.player.chunkPosition().z();
@@ -238,6 +249,7 @@ public class WorldDiscoveryCache {
         for (BlockEntity be : entities) {
             if (be == null || be.isRemoved()) continue;
             BlockPos pos = be.getBlockPos();
+            int surfaceY = sampleSurfaceY(chunk, pos);
 
             if (be instanceof ChestBlockEntity) {
                 BlockPos connected = null;
@@ -249,36 +261,36 @@ public class WorldDiscoveryCache {
                     }
                 }
                 if (storages == null) storages = new ArrayList<>();
-                storages.add(new CachedStorage(pos.immutable(), connected != null ? connected.immutable() : null, StorageKind.CHEST, null, chunkKey));
+                storages.add(new CachedStorage(pos.immutable(), connected != null ? connected.immutable() : null, StorageKind.CHEST, null, surfaceY, chunkKey));
             } else if (be instanceof ShulkerBoxBlockEntity shulker) {
                 if (storages == null) storages = new ArrayList<>();
-                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.SHULKER, shulker.getColor(), chunkKey));
+                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.SHULKER, shulker.getColor(), surfaceY, chunkKey));
             } else if (be instanceof DropperBlockEntity) {
                 if (storages == null) storages = new ArrayList<>();
-                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.DROPPER, null, chunkKey));
+                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.DROPPER, null, surfaceY, chunkKey));
             } else if (be instanceof DispenserBlockEntity) {
                 if (storages == null) storages = new ArrayList<>();
-                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.DISPENSER, null, chunkKey));
+                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.DISPENSER, null, surfaceY, chunkKey));
             } else if (be instanceof HopperBlockEntity) {
                 if (storages == null) storages = new ArrayList<>();
-                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.HOPPER, null, chunkKey));
+                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.HOPPER, null, surfaceY, chunkKey));
             } else if (be instanceof EnderChestBlockEntity) {
                 if (storages == null) storages = new ArrayList<>();
-                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.ENDER_CHEST, null, chunkKey));
+                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.ENDER_CHEST, null, surfaceY, chunkKey));
             } else if (be instanceof BarrelBlockEntity) {
                 if (storages == null) storages = new ArrayList<>();
-                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.BARREL, null, chunkKey));
+                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.BARREL, null, surfaceY, chunkKey));
             } else if (be instanceof AbstractFurnaceBlockEntity) {
                 if (storages == null) storages = new ArrayList<>();
-                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.FURNACE, null, chunkKey));
+                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.FURNACE, null, surfaceY, chunkKey));
             } else if (be instanceof CrafterBlockEntity) {
                 if (storages == null) storages = new ArrayList<>();
-                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.CRAFTER, null, chunkKey));
+                storages.add(new CachedStorage(pos.immutable(), null, StorageKind.CRAFTER, null, surfaceY, chunkKey));
             } else if (be instanceof SpawnerBlockEntity spawnerBe) {
                 String mobKey = resolveMobKey(level, spawnerBe, pos);
                 String mobLabel = formatMobName(mobKey, false);
                 if (spawners == null) spawners = new ArrayList<>();
-                CachedSpawner cs = new CachedSpawner(pos.immutable(), false, mobKey, mobLabel, 16.0f, chunkKey);
+                CachedSpawner cs = new CachedSpawner(pos.immutable(), false, mobKey, mobLabel, 16.0f, surfaceY, chunkKey);
                 spawners.add(cs);
                 maybeAlertSpawner(cs);
             } else if (be instanceof TrialSpawnerBlockEntity trialBe) {
@@ -290,7 +302,7 @@ public class WorldDiscoveryCache {
                 } catch (Exception ignored) {
                 }
                 if (spawners == null) spawners = new ArrayList<>();
-                CachedSpawner cs = new CachedSpawner(pos.immutable(), true, mobKey, mobLabel, radius, chunkKey);
+                CachedSpawner cs = new CachedSpawner(pos.immutable(), true, mobKey, mobLabel, radius, surfaceY, chunkKey);
                 spawners.add(cs);
                 maybeAlertSpawner(cs);
             }
@@ -391,19 +403,22 @@ public class WorldDiscoveryCache {
 
             if (group.size() >= minSize) {
                 double sx = 0, sy = 0, sz = 0;
+                int maxSurfaceY = Integer.MIN_VALUE;
                 int chests = 0, shulkers = 0, droppers = 0;
                 for (CachedStorage item : group) {
                     Vec3 c = item.center();
                     sx += c.x;
                     sy += c.y;
                     sz += c.z;
+                    if (item.surfaceY() > maxSurfaceY) maxSurfaceY = item.surfaceY();
                     if (item.kind() == StorageKind.CHEST) chests++;
                     else if (item.kind() == StorageKind.SHULKER) shulkers++;
                     else if (item.kind() == StorageKind.DROPPER) droppers++;
                 }
                 Vec3 avg = new Vec3(sx / group.size(), sy / group.size(), sz / group.size());
                 BlockPos anchor = BlockPos.containing(avg);
-                StashCluster cluster = new StashCluster(avg, anchor, group.size(), chests, shulkers, droppers);
+                int clusterSurfaceY = maxSurfaceY == Integer.MIN_VALUE ? anchor.getY() + 1 : maxSurfaceY;
+                StashCluster cluster = new StashCluster(avg, anchor, clusterSurfaceY, group.size(), chests, shulkers, droppers);
                 result.add(cluster);
 
                 if (mod.isEnabled() && mod.stashAlerts.get() && mc.player != null) {
@@ -548,5 +563,14 @@ public class WorldDiscoveryCache {
             sb.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
         }
         return sb + " " + base;
+    }
+
+    private static int sampleSurfaceY(LevelChunk chunk, BlockPos pos) {
+        try {
+            int h = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, pos.getX() & 15, pos.getZ() & 15);
+            return Math.max(pos.getY() + 1, h + 1);
+        } catch (Exception ignored) {
+            return pos.getY() + 1;
+        }
     }
 }

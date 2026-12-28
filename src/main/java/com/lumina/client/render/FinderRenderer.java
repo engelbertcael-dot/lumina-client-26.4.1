@@ -40,26 +40,35 @@ public final class FinderRenderer {
     private record StorageHighlight(
             AABB box,
             Vec3 center,
+            int surfaceY,
+            int depth,
             int rgb,
             double distance,
             String label,
-            boolean loaded
+            String surfaceTag,
+            boolean loaded,
+            boolean inStashCluster
     ) {
     }
 
     private record SpawnerHighlight(
             AABB box,
             Vec3 center,
+            int surfaceY,
+            int depth,
             int rgb,
             float activationRadius,
             double distance,
             String label,
+            String surfaceTag,
             boolean loaded
     ) {
     }
 
     private record StashHighlight(
             Vec3 center,
+            int surfaceY,
+            int depth,
             int count,
             double distance,
             int rgb
@@ -157,7 +166,14 @@ public final class FinderRenderer {
             boolean allowUnloaded = storageMod.rememberUnloaded.get();
             boolean mergeDouble = storageMod.mergeDoubleChests.get();
             boolean distScale = storageMod.distanceScaling.get();
+            boolean onlyUnderground = storageMod.onlyUnderground.get();
+            int minDepth = onlyUnderground ? storageMod.minUndergroundDepth.getInt() : 0;
+            boolean useHoriz = storageMod.horizontalRange.get();
             double baseInset = storageMod.boxShrink.get();
+
+            List<WorldDiscoveryCache.StashCluster> rawClusters = storageMod.highlightStashes.get()
+                    ? cache.getStashClusters()
+                    : List.of();
 
             List<StorageHighlight> storages = new ArrayList<>();
             Set<BlockPos> mergedDoubleChests = mergeDouble ? new HashSet<>() : null;
@@ -168,15 +184,18 @@ public final class FinderRenderer {
                     boolean loaded = cache.isChunkLoaded(entry.chunkKey());
                     if (!loaded && !allowUnloaded) continue;
 
+                    int depth = entry.depthBelowSurface();
+                    if (onlyUnderground && depth < minDepth) continue;
+
                     BlockPos pos = entry.pos();
                     if (mergedDoubleChests != null && entry.kind() == WorldDiscoveryCache.StorageKind.CHEST && mergedDoubleChests.contains(pos)) {
                         continue;
                     }
 
                     Vec3 center = entry.center();
-                    double distSq = camPos.distanceToSqr(center);
-                    if (distSq > maxRangeSq) continue;
-                    double dist = Math.sqrt(distSq);
+                    double rangeCheckSq = useHoriz ? horizDistSq(camPos, center) : camPos.distanceToSqr(center);
+                    if (rangeCheckSq > maxRangeSq) continue;
+                    double dist = Math.sqrt(camPos.distanceToSqr(center));
 
                     double expand = distScale ? computeDistanceExpansion(dist) : 0.0;
                     AABB box;
@@ -196,8 +215,18 @@ public final class FinderRenderer {
                             : storageMod.getColorForKind(entry.kind());
                     int rgb = resolveStorageColor(storageMod, perTypeRgb, pos, dist, maxRange);
 
-                    String tag = entry.kind().label + " " + Math.round(dist) + "m" + (loaded ? "" : "*");
-                    storages.add(new StorageHighlight(box, center, rgb, dist, tag, loaded));
+                    boolean inStash = false;
+                    for (WorldDiscoveryCache.StashCluster c : rawClusters) {
+                        if (c.center().distanceToSqr(center) <= 22.0 * 22.0) {
+                            inStash = true;
+                            break;
+                        }
+                    }
+
+                    String suffix = loaded ? "" : "*";
+                    String tag = entry.kind().label + " " + Math.round(dist) + "m" + suffix;
+                    String surfaceTag = "▼ " + entry.kind().label + " (" + depth + "m deep) • " + Math.round(dist) + "m" + suffix;
+                    storages.add(new StorageHighlight(box, center, entry.surfaceY(), depth, rgb, dist, tag, surfaceTag, loaded, inStash));
                 }
             }
 
@@ -209,10 +238,13 @@ public final class FinderRenderer {
             if (storageMod.highlightStashes.get()) {
                 List<StashHighlight> stashes = new ArrayList<>();
                 int stashRgb = storageMod.stashColor.getRgb();
-                for (WorldDiscoveryCache.StashCluster cluster : cache.getStashClusters()) {
-                    double distSq = camPos.distanceToSqr(cluster.center());
-                    if (distSq > maxRangeSq) continue;
-                    stashes.add(new StashHighlight(cluster.center(), cluster.count(), Math.sqrt(distSq), stashRgb));
+                for (WorldDiscoveryCache.StashCluster cluster : rawClusters) {
+                    int depth = cluster.depthBelowSurface();
+                    if (onlyUnderground && depth < minDepth) continue;
+                    double rangeCheckSq = useHoriz ? horizDistSq(camPos, cluster.center()) : camPos.distanceToSqr(cluster.center());
+                    if (rangeCheckSq > maxRangeSq) continue;
+                    double dist = Math.sqrt(camPos.distanceToSqr(cluster.center()));
+                    stashes.add(new StashHighlight(cluster.center(), cluster.surfaceY(), depth, cluster.count(), dist, stashRgb));
                 }
                 extractedStashes = stashes;
             } else {
@@ -230,6 +262,7 @@ public final class FinderRenderer {
             double maxRangeSq = maxRange * maxRange;
             boolean allowUnloaded = spawnerMod.rememberUnloaded.get();
             boolean distScale = spawnerMod.distanceScaling.get();
+            boolean useHoriz = spawnerMod.horizontalRange.get();
             double baseInset = spawnerMod.boxShrink.get();
 
             List<SpawnerHighlight> spawners = new ArrayList<>();
@@ -242,9 +275,9 @@ public final class FinderRenderer {
                     if (!loaded && !allowUnloaded) continue;
 
                     Vec3 center = entry.center();
-                    double distSq = camPos.distanceToSqr(center);
-                    if (distSq > maxRangeSq) continue;
-                    double dist = Math.sqrt(distSq);
+                    double rangeCheckSq = useHoriz ? horizDistSq(camPos, center) : camPos.distanceToSqr(center);
+                    if (rangeCheckSq > maxRangeSq) continue;
+                    double dist = Math.sqrt(camPos.distanceToSqr(center));
 
                     double expand = distScale ? computeDistanceExpansion(dist) : 0.0;
                     AABB box = createBlockBox(entry.pos(), baseInset, expand);
@@ -255,8 +288,11 @@ public final class FinderRenderer {
                     }
                     int rgb = resolveSpawnerColor(spawnerMod, baseRgb, entry.pos(), dist, maxRange);
 
-                    String tag = entry.mobLabel() + " " + Math.round(dist) + "m" + (loaded ? "" : "*");
-                    spawners.add(new SpawnerHighlight(box, center, rgb, entry.activationRadius(), dist, tag, loaded));
+                    int depth = entry.depthBelowSurface();
+                    String suffix = loaded ? "" : "*";
+                    String tag = entry.mobLabel() + " " + Math.round(dist) + "m" + suffix;
+                    String surfaceTag = "▼ " + entry.mobLabel() + " (" + depth + "m deep) • " + Math.round(dist) + "m" + suffix;
+                    spawners.add(new SpawnerHighlight(box, center, entry.surfaceY(), depth, rgb, entry.activationRadius(), dist, tag, surfaceTag, loaded));
                 }
             }
 
@@ -358,6 +394,11 @@ public final class FinderRenderer {
             float baseFillAlpha = storageMod.fillOpacity.getFloat() / 100.0f;
             float baseWidth = storageMod.lineWidth.getFloat();
             boolean distScale = storageMod.distanceScaling.get();
+            boolean surfaceLocator = storageMod.surfaceLocator.get();
+            boolean surfaceBeams = surfaceLocator && storageMod.surfaceBeams.get();
+            boolean surfaceRings = surfaceLocator && storageMod.surfaceRings.get();
+            boolean surfaceTags = surfaceLocator && storageMod.surfaceDepthTags.get();
+            double surfaceBeamH = storageMod.surfaceBeamHeight.get();
             boolean drawBeams = storageMod.skyBeams.get() || mode == StorageFinderModule.RenderMode.BEACON;
             double beamH = storageMod.beamHeight.get();
             boolean drawLabels = storageMod.showLabels.get();
@@ -370,6 +411,7 @@ public final class FinderRenderer {
                     : 1.0f;
 
             int labelsDrawn = 0;
+            int surfaceTagsDrawn = 0;
             for (StorageHighlight item : storages) {
                 float cacheMul = item.loaded() ? 1.0f : 0.78f;
                 float strokeW = distScale ? Math.min(6.0f, baseWidth + (float) (item.distance() / 180.0)) : baseWidth;
@@ -391,8 +433,31 @@ public final class FinderRenderer {
                     case FLAT -> emitFlatPlates(target, item.box(), outlineArgb, fillArgb, strokeW);
                 }
 
-                if (drawBeams) {
-                    emitBeaconColumn(target, item.box(), item.rgb(), baseOutlineAlpha * cacheMul, baseFillAlpha * cacheMul, strokeW, beamH, 0.18);
+                boolean isBuried = item.depth() >= 4;
+                boolean projectToSurface = surfaceLocator && isBuried && !item.inStashCluster();
+
+                if (drawBeams || (projectToSurface && surfaceBeams)) {
+                    double targetTopY = Math.max(
+                            item.box().maxY + beamH,
+                            projectToSurface ? (item.surfaceY() + surfaceBeamH) : (item.box().maxY + beamH)
+                    );
+                    double effectiveHeight = Math.max(8.0, targetTopY - item.box().maxY);
+                    emitBeaconColumn(target, item.box(), item.rgb(), baseOutlineAlpha * cacheMul, baseFillAlpha * cacheMul, strokeW, effectiveHeight, 0.18);
+                }
+
+                if (projectToSurface && surfaceRings) {
+                    Vec3 surfacePos = new Vec3(item.center().x, item.surfaceY() + 0.12, item.center().z);
+                    float ringRadius = (float) (0.85 + Math.min(2.0, item.distance() * 0.012));
+                    int ringArgb = ColorUtil.withAlpha(item.rgb(), Math.max(0.75f, baseOutlineAlpha * cacheMul));
+                    new CircleGizmo(surfacePos, ringRadius, CircleGizmo.Plane.XZ, GizmoStyle.stroke(ringArgb, Math.max(2.0f, strokeW))).emit(target, 1.0f);
+                }
+
+                if (projectToSurface && surfaceTags && surfaceTagsDrawn < MAX_STORAGE_LABELS) {
+                    float textScale = computeTextScale(item.distance());
+                    int textColor = ColorUtil.withAlpha(ColorUtil.brighten(item.rgb(), 0.42f), 1.0f);
+                    Vec3 surfaceLabelPos = new Vec3(item.center().x, item.surfaceY() + 1.4 + Math.min(4.0, item.distance() * 0.016), item.center().z);
+                    target.addText(surfaceLabelPos, item.surfaceTag(), TextGizmo.Style.forColorAndCentered(textColor).withScale(textScale));
+                    surfaceTagsDrawn++;
                 }
 
                 if (drawLabels && labelsDrawn < MAX_STORAGE_LABELS && item.distance() >= labelMinDist) {
@@ -409,7 +474,7 @@ public final class FinderRenderer {
                 }
             }
 
-            // Render Stash Cluster Beacons & Labels
+            // Render Stash Cluster Beacons, Surface Dig Rings & Labels
             if (storageMod.highlightStashes.get() && !stashes.isEmpty()) {
                 for (StashHighlight stash : stashes) {
                     double half = 0.55 + Math.min(1.5, stash.distance() * 0.008);
@@ -417,12 +482,30 @@ public final class FinderRenderer {
                             stash.center().x - half, stash.center().y - 0.5, stash.center().z - half,
                             stash.center().x + half, stash.center().y + 0.5, stash.center().z + half
                     );
-                    emitBeaconColumn(target, anchorBox, stash.rgb(), Math.max(0.7f, baseOutlineAlpha), Math.max(0.22f, baseFillAlpha), Math.max(2.2f, baseWidth), beamH + 24.0, 0.32);
+                    double topY = Math.max(
+                            anchorBox.maxY + beamH + 24.0,
+                            stash.surfaceY() + surfaceBeamH + 24.0
+                    );
+                    double effectiveH = Math.max(16.0, topY - anchorBox.maxY);
+                    emitBeaconColumn(target, anchorBox, stash.rgb(), Math.max(0.75f, baseOutlineAlpha), Math.max(0.24f, baseFillAlpha), Math.max(2.4f, baseWidth), effectiveH, 0.32);
 
-                    String stashLabel = "STASH (" + stash.count() + ") • " + Math.round(stash.distance()) + "m";
-                    float scale = computeTextScale(stash.distance()) * 1.15f;
-                    int labelArgb = ColorUtil.withAlpha(ColorUtil.brighten(stash.rgb(), 0.4f), 1.0f);
-                    Vec3 labelPos = new Vec3(stash.center().x, stash.center().y + 2.4 + Math.min(6.0, stash.distance() * 0.02), stash.center().z);
+                    boolean stashBuried = stash.depth() >= 4;
+                    if (surfaceLocator && surfaceRings && stashBuried) {
+                        Vec3 surfPos = new Vec3(stash.center().x, stash.surfaceY() + 0.15, stash.center().z);
+                        float ringR = (float) (2.2 + Math.min(3.5, stash.distance() * 0.015));
+                        int ringArgb = ColorUtil.withAlpha(stash.rgb(), 0.95f);
+                        new CircleGizmo(surfPos, ringR, CircleGizmo.Plane.XZ, GizmoStyle.stroke(ringArgb, Math.max(2.5f, baseWidth))).emit(target, 1.0f);
+                    }
+
+                    String stashLabel = stashBuried
+                            ? ("▼ STASH (" + stash.count() + ") • " + stash.depth() + "m deep • " + Math.round(stash.distance()) + "m")
+                            : ("STASH (" + stash.count() + ") • " + Math.round(stash.distance()) + "m");
+                    float scale = computeTextScale(stash.distance()) * 1.18f;
+                    int labelArgb = ColorUtil.withAlpha(ColorUtil.brighten(stash.rgb(), 0.42f), 1.0f);
+                    double labelY = stashBuried && surfaceLocator
+                            ? (stash.surfaceY() + 2.4 + Math.min(6.0, stash.distance() * 0.02))
+                            : (stash.center().y + 2.4 + Math.min(6.0, stash.distance() * 0.02));
+                    Vec3 labelPos = new Vec3(stash.center().x, labelY, stash.center().z);
                     target.addText(labelPos, stashLabel, TextGizmo.Style.forColorAndCentered(labelArgb).withScale(scale));
                 }
             }
@@ -437,6 +520,8 @@ public final class FinderRenderer {
             float baseFillAlpha = spawnerMod.fillOpacity.getFloat() / 100.0f;
             float baseWidth = spawnerMod.lineWidth.getFloat();
             boolean distScale = spawnerMod.distanceScaling.get();
+            boolean surfaceLocator = spawnerMod.surfaceLocator.get();
+            boolean surfaceRings = surfaceLocator && spawnerMod.surfaceRings.get();
             boolean drawBeams = spawnerMod.skyBeams.get() || mode == SpawnerFinderModule.RenderMode.BEACON;
             double beamH = spawnerMod.beamHeight.get();
             boolean drawLabels = spawnerMod.showLabels.get();
@@ -469,8 +554,22 @@ public final class FinderRenderer {
                     }
                 }
 
-                if (drawBeams) {
-                    emitBeaconColumn(target, item.box(), item.rgb(), baseOutlineAlpha * cacheMul, baseFillAlpha * cacheMul, strokeW, beamH, 0.24);
+                boolean isBuried = item.depth() >= 4;
+
+                if (drawBeams || (surfaceLocator && isBuried)) {
+                    double targetTopY = Math.max(
+                            item.box().maxY + beamH,
+                            surfaceLocator ? (item.surfaceY() + Math.max(48.0, beamH * 0.65)) : (item.box().maxY + beamH)
+                    );
+                    double effectiveH = Math.max(12.0, targetTopY - item.box().maxY);
+                    emitBeaconColumn(target, item.box(), item.rgb(), baseOutlineAlpha * cacheMul, baseFillAlpha * cacheMul, strokeW, effectiveH, 0.24);
+                }
+
+                if (surfaceRings && isBuried) {
+                    Vec3 surfPos = new Vec3(item.center().x, item.surfaceY() + 0.14, item.center().z);
+                    float ringR = (float) (1.2 + Math.min(2.4, item.distance() * 0.013));
+                    int ringArgb = ColorUtil.withAlpha(item.rgb(), Math.max(0.8f, baseOutlineAlpha * cacheMul));
+                    new CircleGizmo(surfPos, ringR, CircleGizmo.Plane.XZ, GizmoStyle.stroke(ringArgb, Math.max(2.2f, strokeW))).emit(target, 1.0f);
                 }
 
                 if (drawLabels && labelsDrawn < MAX_SPAWNER_LABELS) {
@@ -478,6 +577,10 @@ public final class FinderRenderer {
                     int labelArgb = ColorUtil.withAlpha(ColorUtil.brighten(item.rgb(), 0.42f), 1.0f);
                     Vec3 labelPos = new Vec3(item.center().x, item.box().maxY + 0.75 + Math.min(3.5, item.distance() * 0.015), item.center().z);
                     target.addText(labelPos, item.label(), TextGizmo.Style.forColorAndCentered(labelArgb).withScale(scale));
+                    if (surfaceLocator && isBuried) {
+                        Vec3 surfLabelPos = new Vec3(item.center().x, item.surfaceY() + 1.8 + Math.min(4.5, item.distance() * 0.016), item.center().z);
+                        target.addText(surfLabelPos, item.surfaceTag(), TextGizmo.Style.forColorAndCentered(labelArgb).withScale(scale));
+                    }
                     labelsDrawn++;
                 }
 
@@ -605,6 +708,12 @@ public final class FinderRenderer {
         if (!alwaysOnTopPrimitives.isEmpty()) {
             alwaysOnTopPrimitives.submit(context.submitNodeCollector(), context.levelState().cameraRenderState, true);
         }
+    }
+
+    private static double horizDistSq(Vec3 a, Vec3 b) {
+        double dx = a.x - b.x;
+        double dz = a.z - b.z;
+        return dx * dx + dz * dz;
     }
 
     private static double computeDistanceExpansion(double dist) {

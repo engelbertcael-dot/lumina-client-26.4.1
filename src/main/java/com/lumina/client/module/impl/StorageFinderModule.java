@@ -42,6 +42,16 @@ public class StorageFinderModule extends Module {
     public final BooleanSetting furnaces;
     public final BooleanSetting crafters;
 
+    // Above Ground / Surface Projection
+    public final BooleanSetting surfaceLocator;
+    public final BooleanSetting surfaceBeams;
+    public final BooleanSetting surfaceRings;
+    public final BooleanSetting surfaceDepthTags;
+    public final NumberSetting surfaceBeamHeight;
+    public final BooleanSetting onlyUnderground;
+    public final NumberSetting minUndergroundDepth;
+    public final BooleanSetting horizontalRange;
+
     // Long Range & Discovery
     public final NumberSetting maxRange;
     public final BooleanSetting rememberUnloaded;
@@ -111,6 +121,21 @@ public class StorageFinderModule extends Module {
         barrels = boolSetting("barrels", "Barrels", "Also highlight barrels.", "Targets", false);
         furnaces = boolSetting("furnaces", "Furnaces", "Also highlight furnaces, blast furnaces, and smokers.", "Targets", false);
         crafters = boolSetting("crafters", "Crafters", "Also highlight auto-crafters.", "Targets", false);
+
+        // Above Ground / Surface Locator
+        surfaceLocator = boolSetting("surface_locator", "Above-Ground Locator", "Project buried underground chests, shulkers, droppers & stashes straight up to the surface.", "Above Ground", true);
+        surfaceBeams = boolSetting("surface_beams", "Sky-Piercing Beams", "Draw beams from buried storage all the way through the ground up into the sky.", "Above Ground", true)
+                .visibleWhen(surfaceLocator::get);
+        surfaceRings = boolSetting("surface_rings", "Surface Dig Rings", "Draw glowing target rings directly on the surface above buried storage.", "Above Ground", true)
+                .visibleWhen(surfaceLocator::get);
+        surfaceDepthTags = boolSetting("surface_tags", "Surface Depth Tags", "Show floating surface labels with storage type & exact depth below ground.", "Above Ground", true)
+                .visibleWhen(surfaceLocator::get);
+        surfaceBeamHeight = numSetting("surface_beam_h", "Above-Surface Height", "How high above the ground surface beams extend into the sky.", "Above Ground", 48, 8, 160, 4, 0, "m")
+                .visibleWhen(() -> surfaceLocator.get() && surfaceBeams.get());
+        onlyUnderground = boolSetting("only_underground", "Underground Only", "Ignore surface chests/villages and only highlight buried underground storage.", "Above Ground", false);
+        minUndergroundDepth = numSetting("min_depth", "Min Depth", "Minimum blocks below the surface required when Underground Only is enabled.", "Above Ground", 6, 2, 120, 2, 0, "m")
+                .visibleWhen(onlyUnderground::get);
+        horizontalRange = boolSetting("horizontal_range", "Horizontal (XZ) Range", "Measure range horizontally so high-altitude Elytra flying still spots bedrock-level storage.", "Above Ground", true);
 
         // Long Range
         maxRange = numSetting("max_range", "Max Range", "Maximum locator range in blocks (works with persistent memory).", "Long Range", 512, 32, 2048, 16, 0, "m");
