@@ -4,6 +4,7 @@ import com.lumina.client.config.ConfigManager;
 import com.lumina.client.gui.ClickGuiScreen;
 import com.lumina.client.module.Module;
 import com.lumina.client.module.ModuleManager;
+import com.lumina.client.module.impl.BaseFinderModule;
 import com.lumina.client.module.impl.ClickGuiModule;
 import com.lumina.client.module.impl.FreecamModule;
 import com.lumina.client.module.impl.HudModule;
@@ -12,6 +13,7 @@ import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.render.FinderRenderer;
 import com.lumina.client.render.HudRenderer;
+import com.lumina.client.world.BaseDetector;
 import com.lumina.client.world.FreecamController;
 import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
@@ -49,6 +51,7 @@ public class LuminaClient implements ClientModInitializer {
     private ClickGuiModule clickGuiModule;
     private WorldDiscoveryCache discoveryCache;
     private SoundTracker soundTracker;
+    private BaseDetector baseDetector;
     private FreecamController freecamController;
     private KeyMapping openGuiKey;
 
@@ -63,15 +66,17 @@ public class LuminaClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         instance = this;
-        LOGGER.info("Initializing Lumina Client 2.4.0 for Minecraft 26.4.1");
+        LOGGER.info("Initializing Lumina Client 2.5.0 for Minecraft 26.4.1");
 
         discoveryCache = new WorldDiscoveryCache();
         soundTracker = new SoundTracker();
+        baseDetector = new BaseDetector();
         freecamController = new FreecamController();
 
         moduleManager = new ModuleManager();
         moduleManager.register(new StorageFinderModule());
         moduleManager.register(new SpawnerFinderModule());
+        moduleManager.register(new BaseFinderModule());
         moduleManager.register(new SoundFinderModule());
         moduleManager.register(new FreecamModule());
         moduleManager.register(new HudModule());
@@ -90,8 +95,14 @@ public class LuminaClient implements ClientModInitializer {
                 keyCategory
         ), KeyMappingContext.IN_GAME);
 
-        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> discoveryCache.onChunkLoad(level, chunk));
-        ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> discoveryCache.onChunkUnload(level, chunk));
+        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
+            discoveryCache.onChunkLoad(level, chunk);
+            baseDetector.onChunkLoad(level, chunk);
+        });
+        ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
+            discoveryCache.onChunkUnload(level, chunk);
+            baseDetector.onChunkUnload(level, chunk);
+        });
 
         FinderRenderer.register();
         HudRenderer.register();
@@ -114,9 +125,10 @@ public class LuminaClient implements ClientModInitializer {
                         .then(ClientCommands.literal("clear").executes(ctx -> {
                             discoveryCache.clear();
                             soundTracker.clear();
+                            baseDetector.clear();
                             ctx.getSource().sendFeedback(Component.literal("[Lumina] ")
                                     .withStyle(ChatFormatting.LIGHT_PURPLE)
-                                    .append(Component.literal("Cleared discovery & sound cache.").withStyle(ChatFormatting.WHITE)));
+                                    .append(Component.literal("Cleared discovery, base & sound cache.").withStyle(ChatFormatting.WHITE)));
                             return 1;
                         }))
                         .then(ClientCommands.literal("nearest").executes(ctx -> {
@@ -126,6 +138,7 @@ public class LuminaClient implements ClientModInitializer {
                         .then(ClientCommands.literal("toggle")
                                 .then(ClientCommands.literal("storagefinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), StorageFinderModule.class)))
                                 .then(ClientCommands.literal("spawnerfinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), SpawnerFinderModule.class)))
+                                .then(ClientCommands.literal("basefinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), BaseFinderModule.class)))
                                 .then(ClientCommands.literal("soundfinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), SoundFinderModule.class)))
                                 .then(ClientCommands.literal("freecam").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), FreecamModule.class)))
                                 .then(ClientCommands.literal("hud").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), HudModule.class)))
@@ -155,14 +168,22 @@ public class LuminaClient implements ClientModInitializer {
         WorldDiscoveryCache.StashCluster stash = discoveryCache.findNearestStash(pos);
         WorldDiscoveryCache.CachedStorage storage = discoveryCache.findNearestStorage(pos, storageMod);
         WorldDiscoveryCache.CachedSpawner spawner = discoveryCache.findNearestSpawner(pos, spawnerMod);
+        BaseDetector.SuspectedBase base = baseDetector.findNearestBase(pos);
         SoundTracker.BaseHotspot soundBase = soundMod != null ? soundTracker.findNearestHotspot(pos, soundMod.baseHotspotThreshold.getInt()) : null;
         SoundTracker.SoundPing soundPing = soundTracker.findNearestPing(pos, soundMod);
 
-        if (stash == null && storage == null && spawner == null && soundBase == null && soundPing == null) {
+        if (stash == null && storage == null && spawner == null && base == null && soundBase == null && soundPing == null) {
             source.sendFeedback(Component.literal("[Lumina] ")
                     .withStyle(ChatFormatting.LIGHT_PURPLE)
-                    .append(Component.literal("No storages, spawners, or sound pings detected yet.").withStyle(ChatFormatting.GRAY)));
+                    .append(Component.literal("No bases, storages, spawners, or sound pings detected yet.").withStyle(ChatFormatting.GRAY)));
             return;
+        }
+        if (base != null) {
+            BlockPos p = base.anchor();
+            int d = (int) Math.round(pos.distanceTo(base.center()));
+            source.sendFeedback(Component.literal("[Lumina] Nearest " + base.tier().label + " Base (" + base.depth() + "m deep): ")
+                    .withStyle(ChatFormatting.LIGHT_PURPLE)
+                    .append(Component.literal(p.getX() + ", " + p.getY() + ", " + p.getZ() + " (" + d + "m) — " + base.evidenceSummary()).withStyle(ChatFormatting.AQUA)));
         }
         if (stash != null) {
             BlockPos p = stash.anchor();
@@ -204,6 +225,7 @@ public class LuminaClient implements ClientModInitializer {
     private void onClientTick(Minecraft mc) {
         discoveryCache.onClientTick(mc);
         soundTracker.onClientTick(mc);
+        baseDetector.onClientTick(mc);
         freecamController.onClientTick(mc);
 
         if (pendingOpenGui) {
@@ -298,6 +320,10 @@ public class LuminaClient implements ClientModInitializer {
 
     public SoundTracker getSoundTracker() {
         return soundTracker;
+    }
+
+    public BaseDetector getBaseDetector() {
+        return baseDetector;
     }
 
     public FreecamController getFreecamController() {

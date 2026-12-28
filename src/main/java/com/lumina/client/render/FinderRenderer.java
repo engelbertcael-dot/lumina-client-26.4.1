@@ -1,11 +1,13 @@
 package com.lumina.client.render;
 
 import com.lumina.client.LuminaClient;
+import com.lumina.client.module.impl.BaseFinderModule;
 import com.lumina.client.module.impl.FreecamModule;
 import com.lumina.client.module.impl.SoundFinderModule;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.util.ColorUtil;
+import com.lumina.client.world.BaseDetector;
 import com.lumina.client.world.FreecamController;
 import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
@@ -102,11 +104,25 @@ public final class FinderRenderer {
     ) {
     }
 
+    private record BaseHighlight(
+            Vec3 center,
+            AABB footprint,
+            int surfaceY,
+            int depth,
+            int rgb,
+            double distance,
+            String titleTag,
+            String evidenceTag,
+            boolean loaded
+    ) {
+    }
+
     private static volatile List<StorageHighlight> extractedStorages = List.of();
     private static volatile List<SpawnerHighlight> extractedSpawners = List.of();
     private static volatile List<StashHighlight> extractedStashes = List.of();
     private static volatile List<SoundPingHighlight> extractedSoundPings = List.of();
     private static volatile List<SoundHotspotHighlight> extractedSoundHotspots = List.of();
+    private static volatile List<BaseHighlight> extractedBases = List.of();
     private static volatile BodyMarkerHighlight extractedBodyMarker = null;
     private static volatile Vec3 extractedTracerOrigin = Vec3.ZERO;
 
@@ -126,24 +142,28 @@ public final class FinderRenderer {
             extractedStashes = List.of();
             extractedSoundPings = List.of();
             extractedSoundHotspots = List.of();
+            extractedBases = List.of();
             extractedBodyMarker = null;
             return;
         }
 
         WorldDiscoveryCache cache = LuminaClient.getInstance().getDiscoveryCache();
         SoundTracker soundTracker = LuminaClient.getInstance().getSoundTracker();
+        BaseDetector baseDetector = LuminaClient.getInstance().getBaseDetector();
         FreecamController freecam = LuminaClient.getInstance().getFreecamController();
         StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
         SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
         SoundFinderModule soundMod = LuminaClient.getInstance().getModuleManager().get(SoundFinderModule.class);
+        BaseFinderModule baseMod = LuminaClient.getInstance().getModuleManager().get(BaseFinderModule.class);
         FreecamModule freecamMod = LuminaClient.getInstance().getModuleManager().get(FreecamModule.class);
 
         boolean showStorage = storageMod != null && storageMod.isEnabled();
         boolean showSpawner = spawnerMod != null && spawnerMod.isEnabled();
         boolean showSound = soundMod != null && soundMod.isEnabled();
+        boolean showBases = baseMod != null && baseMod.isEnabled();
         boolean showBody = freecam != null && freecam.isActive() && freecamMod != null && freecamMod.showBodyMarker.get();
 
-        if (!showStorage && !showSpawner && !showSound && !showBody) {
+        if (!showStorage && !showSpawner && !showSound && !showBases && !showBody) {
             if (storageMod != null) storageMod.setLastFoundCount(0);
             if (spawnerMod != null) spawnerMod.setLastFoundCount(0);
             extractedStorages = List.of();
@@ -151,6 +171,7 @@ public final class FinderRenderer {
             extractedStashes = List.of();
             extractedSoundPings = List.of();
             extractedSoundHotspots = List.of();
+            extractedBases = List.of();
             extractedBodyMarker = null;
             return;
         }
@@ -346,6 +367,29 @@ public final class FinderRenderer {
             extractedSoundHotspots = List.of();
         }
 
+        // Extract BaseFinder suspected underground bases
+        if (showBases && baseDetector != null) {
+            double maxRange = baseMod.maxRange.get();
+            double maxRangeSq = maxRange * maxRange;
+            boolean useHoriz = baseMod.horizontalRange.get();
+
+            List<BaseHighlight> bases = new ArrayList<>();
+            for (BaseDetector.SuspectedBase b : baseDetector.getSuspectedBases()) {
+                double rangeCheckSq = useHoriz ? horizDistSq(camPos, b.center()) : camPos.distanceToSqr(b.center());
+                if (rangeCheckSq > maxRangeSq) continue;
+                double dist = Math.sqrt(camPos.distanceToSqr(b.center()));
+
+                int tierRgb = baseMod.getColorForTier(b.tier());
+                int rgb = resolveBaseColor(baseMod, tierRgb, b.anchor(), dist, maxRange);
+                String suffix = b.loaded() ? "" : "*";
+                String titleTag = "▼ " + b.tier().label.toUpperCase() + " BASE [" + b.depth() + "m deep] • " + Math.round(dist) + "m" + suffix;
+                bases.add(new BaseHighlight(b.center(), b.footprint(), b.surfaceY(), b.depth(), rgb, dist, titleTag, b.evidenceSummary(), b.loaded()));
+            }
+            extractedBases = bases;
+        } else {
+            extractedBases = List.of();
+        }
+
         // Extract Freecam parked-body return marker
         if (showBody) {
             Minecraft mc = Minecraft.getInstance();
@@ -366,17 +410,20 @@ public final class FinderRenderer {
         StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
         SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
         SoundFinderModule soundMod = LuminaClient.getInstance().getModuleManager().get(SoundFinderModule.class);
+        BaseFinderModule baseMod = LuminaClient.getInstance().getModuleManager().get(BaseFinderModule.class);
 
         List<StorageHighlight> storages = extractedStorages;
         List<SpawnerHighlight> spawners = extractedSpawners;
         List<StashHighlight> stashes = extractedStashes;
         List<SoundPingHighlight> soundPings = extractedSoundPings;
         List<SoundHotspotHighlight> soundHotspots = extractedSoundHotspots;
+        List<BaseHighlight> bases = extractedBases;
         BodyMarkerHighlight bodyMarker = extractedBodyMarker;
 
         if (((storages.isEmpty() && stashes.isEmpty()) || storageMod == null || !storageMod.isEnabled())
                 && (spawners.isEmpty() || spawnerMod == null || !spawnerMod.isEnabled())
                 && ((soundPings.isEmpty() && soundHotspots.isEmpty()) || soundMod == null || !soundMod.isEnabled())
+                && (bases.isEmpty() || baseMod == null || !baseMod.isEnabled())
                 && bodyMarker == null) {
             return;
         }
@@ -689,6 +736,81 @@ public final class FinderRenderer {
             }
         }
 
+        // Render BaseFinder above-ground markers, sky beams, concentric bullseye rings & underground footprints
+        if (baseMod != null && baseMod.isEnabled() && !bases.isEmpty()) {
+            DrawableGizmoPrimitives target = baseMod.throughWalls.get() ? alwaysOnTopPrimitives : standardPrimitives;
+            BaseFinderModule.RenderMode mode = baseMod.renderMode.get();
+
+            float baseOutlineAlpha = baseMod.outlineOpacity.getFloat() / 100.0f;
+            float baseFillAlpha = baseMod.fillOpacity.getFloat() / 100.0f;
+            float baseWidth = baseMod.lineWidth.getFloat();
+            boolean drawBeams = baseMod.surfaceBeams.get() || mode == BaseFinderModule.RenderMode.BEACON || mode == BaseFinderModule.RenderMode.BOTH;
+            double aboveSurfH = baseMod.aboveSurfaceBeamHeight.get();
+            boolean drawRings = baseMod.surfaceRings.get() || mode == BaseFinderModule.RenderMode.RINGS || mode == BaseFinderModule.RenderMode.BOTH;
+            boolean drawTags = baseMod.showEvidenceTags.get();
+            boolean drawFootprint = baseMod.showUndergroundFootprint.get();
+            boolean drawTracers = baseMod.tracers.get();
+            float tracerAlpha = baseMod.tracerOpacity.getFloat() / 100.0f;
+
+            float pulseMul = (mode == BaseFinderModule.RenderMode.PULSE) ? ColorUtil.pulseFactor(1.4) : 1.0f;
+
+            for (BaseHighlight base : bases) {
+                float cacheMul = base.loaded() ? 1.0f : 0.82f;
+                float strokeW = Math.min(6.5f, baseWidth + (float) (base.distance() / 160.0));
+                int outlineArgb = ColorUtil.withAlpha(base.rgb(), baseOutlineAlpha * pulseMul * cacheMul);
+                int fillArgb = ColorUtil.withAlpha(base.rgb(), baseFillAlpha * pulseMul * cacheMul);
+
+                // 1. Underground room footprint box
+                if (drawFootprint) {
+                    emitBox(target, base.footprint(), outlineArgb, fillArgb, strokeW, true, true);
+                }
+
+                // 2. Full sky-piercing vertical beam from underground base straight through surface into the sky
+                if (drawBeams) {
+                    double half = 0.42;
+                    AABB anchorBox = new AABB(
+                            base.center().x - half, base.center().y - 0.5, base.center().z - half,
+                            base.center().x + half, base.center().y + 0.5, base.center().z + half
+                    );
+                    double topY = Math.max(base.surfaceY() + aboveSurfH, base.center().y + aboveSurfH + 24.0);
+                    double effectiveH = Math.max(16.0, topY - anchorBox.maxY);
+                    emitBeaconColumn(target, anchorBox, base.rgb(), baseOutlineAlpha * pulseMul * cacheMul, baseFillAlpha * pulseMul * cacheMul, strokeW, effectiveH, 0.36);
+                }
+
+                // 3. Concentric bullseye target rings right on the surface terrain above the base
+                if (drawRings) {
+                    Vec3 surfPos = new Vec3(base.center().x, base.surfaceY() + 0.16, base.center().z);
+                    float outerR = (float) (3.0 + Math.min(5.0, base.distance() * 0.018));
+                    float innerR = outerR * 0.52f;
+                    int outerArgb = ColorUtil.withAlpha(base.rgb(), Math.max(0.82f, baseOutlineAlpha) * pulseMul * cacheMul);
+                    int innerArgb = ColorUtil.withAlpha(ColorUtil.brighten(base.rgb(), 0.35f), Math.max(0.88f, baseOutlineAlpha) * pulseMul * cacheMul);
+                    new CircleGizmo(surfPos, outerR, CircleGizmo.Plane.XZ, GizmoStyle.stroke(outerArgb, Math.max(2.4f, strokeW))).emit(target, 1.0f);
+                    new CircleGizmo(surfPos, innerR, CircleGizmo.Plane.XZ, GizmoStyle.stroke(innerArgb, Math.max(2.0f, strokeW * 0.85f))).emit(target, 1.0f);
+                }
+
+                // 4. Two-line floating surface tag (Confidence + Depth + Distance, and exact clues below)
+                if (drawTags) {
+                    float scale = computeTextScale(base.distance()) * 1.22f;
+                    int titleArgb = ColorUtil.withAlpha(ColorUtil.brighten(base.rgb(), 0.42f), 1.0f);
+                    int subArgb = ColorUtil.withAlpha(0xF1F5F9, 0.95f);
+                    double baseY = base.surfaceY() + 3.2 + Math.min(7.5, base.distance() * 0.022);
+                    Vec3 titlePos = new Vec3(base.center().x, baseY, base.center().z);
+                    target.addText(titlePos, base.titleTag(), TextGizmo.Style.forColorAndCentered(titleArgb).withScale(scale));
+                    if (base.evidenceTag() != null && !base.evidenceTag().isEmpty()) {
+                        double offset = 0.95 + Math.min(3.5, base.distance() * 0.012);
+                        Vec3 subPos = new Vec3(base.center().x, baseY - offset, base.center().z);
+                        target.addText(subPos, base.evidenceTag(), TextGizmo.Style.forColorAndCentered(subArgb).withScale(scale * 0.82f));
+                    }
+                }
+
+                if (drawTracers && tracerAlpha > 0.01f) {
+                    int tracerArgb = ColorUtil.withAlpha(base.rgb(), tracerAlpha * cacheMul);
+                    Vec3 surfTarget = new Vec3(base.center().x, base.surfaceY() + 1.0, base.center().z);
+                    target.addLine(tracerOrigin, surfTarget, tracerArgb, Math.max(1.2f, strokeW * 0.8f));
+                }
+            }
+        }
+
         // Render Freecam parked-body return marker
         if (bodyMarker != null) {
             int outlineArgb = ColorUtil.withAlpha(bodyMarker.rgb(), 0.92f);
@@ -863,6 +985,21 @@ public final class FinderRenderer {
             }
             case RAINBOW -> {
                 double spatialOffset = ((pos.getX() * 9 + pos.getY() * 13 + pos.getZ() * 7) & 0xFF) / 255.0 * 0.35;
+                yield ColorUtil.rainbowRgb(mod.rainbowSpeed.get(), spatialOffset);
+            }
+        };
+    }
+
+    private static int resolveBaseColor(BaseFinderModule mod, int tierRgb, BlockPos pos, double dist, double maxRange) {
+        return switch (mod.colorMode.get()) {
+            case BY_CONFIDENCE -> tierRgb;
+            case UNIFIED -> mod.unifiedColor.getRgb();
+            case DISTANCE -> {
+                float t = (float) Math.clamp(dist / Math.max(1.0, maxRange), 0.0, 1.0);
+                yield ColorUtil.lerpRgb(mod.unifiedColor.getRgb(), mod.farColor.getRgb(), t);
+            }
+            case RAINBOW -> {
+                double spatialOffset = ((pos.getX() * 7 + pos.getY() * 11 + pos.getZ() * 13) & 0xFF) / 255.0 * 0.35;
                 yield ColorUtil.rainbowRgb(mod.rainbowSpeed.get(), spatialOffset);
             }
         };

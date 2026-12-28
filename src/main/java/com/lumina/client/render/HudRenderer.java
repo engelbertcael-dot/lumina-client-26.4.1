@@ -3,6 +3,7 @@ package com.lumina.client.render;
 import com.lumina.client.LuminaClient;
 import com.lumina.client.gui.UiDraw;
 import com.lumina.client.module.Module;
+import com.lumina.client.module.impl.BaseFinderModule;
 import com.lumina.client.module.impl.ClickGuiModule;
 import com.lumina.client.module.impl.FreecamModule;
 import com.lumina.client.module.impl.HudModule;
@@ -10,6 +11,7 @@ import com.lumina.client.module.impl.SoundFinderModule;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.util.ColorUtil;
+import com.lumina.client.world.BaseDetector;
 import com.lumina.client.world.FreecamController;
 import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
@@ -59,7 +61,7 @@ public final class HudRenderer {
         // Top-left watermark pill with active keybind hint
         if (hud.showWatermark.get()) {
             String title = "LUMINA";
-            String ver = "2.4";
+            String ver = "2.5";
             String keyHint = "[" + LuminaClient.getInstance().getOpenGuiKeyName() + "]";
             int padX = 7;
             int w = padX * 2 + font.width(title) + 5 + font.width(ver) + 6 + font.width(keyHint) + 4;
@@ -105,14 +107,24 @@ public final class HudRenderer {
         if (hud.showNearestRadar.get()) {
             WorldDiscoveryCache cache = LuminaClient.getInstance().getDiscoveryCache();
             SoundTracker soundTracker = LuminaClient.getInstance().getSoundTracker();
+            BaseDetector baseDetector = LuminaClient.getInstance().getBaseDetector();
             StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
             SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
             SoundFinderModule soundMod = LuminaClient.getInstance().getModuleManager().get(SoundFinderModule.class);
+            BaseFinderModule baseMod = LuminaClient.getInstance().getModuleManager().get(BaseFinderModule.class);
 
             Vec3 playerPos = mc.player.position();
             float playerYaw = mc.player.getYRot();
 
             List<RadarRow> rows = new ArrayList<>();
+
+            if (baseMod != null && baseMod.isEnabled() && baseDetector != null) {
+                BaseDetector.SuspectedBase nearestBase = baseDetector.findNearestBase(playerPos);
+                if (nearestBase != null) {
+                    rows.add(buildRow(playerPos, playerYaw, nearestBase.center(), nearestBase.anchor(),
+                            nearestBase.tier().label + " Base", baseMod.getColorForTier(nearestBase.tier())));
+                }
+            }
 
             if (storageMod != null && storageMod.isEnabled()) {
                 if (storageMod.highlightStashes.get()) {
