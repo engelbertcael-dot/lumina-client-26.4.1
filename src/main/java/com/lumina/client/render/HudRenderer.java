@@ -61,7 +61,7 @@ public final class HudRenderer {
         // Top-left watermark pill with active keybind hint
         if (hud.showWatermark.get()) {
             String title = "LUMINA";
-            String ver = "2.5.1";
+            String ver = "2.6";
             String keyHint = "[" + LuminaClient.getInstance().getOpenGuiKeyName() + "]";
             int padX = 7;
             int w = padX * 2 + font.width(title) + 5 + font.width(ver) + 6 + font.width(keyHint) + 4;
@@ -121,8 +121,11 @@ public final class HudRenderer {
             if (baseMod != null && baseMod.isEnabled() && baseDetector != null) {
                 BaseDetector.SuspectedBase nearestBase = baseDetector.findNearestBase(playerPos);
                 if (nearestBase != null) {
+                    String titleLabel = nearestBase.status() == BaseFinderModule.BaseStatus.NATURAL_HINT
+                            ? "Natural Clue"
+                            : (nearestBase.tier().label + " Base [" + nearestBase.status().badge + "]");
                     rows.add(buildRow(playerPos, playerYaw, nearestBase.center(), nearestBase.anchor(),
-                            nearestBase.tier().label + " Base", baseMod.getColorForTier(nearestBase.tier())));
+                            titleLabel, baseMod.getColorForBase(nearestBase.tier(), nearestBase.status())));
                 }
             }
 

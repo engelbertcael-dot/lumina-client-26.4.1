@@ -66,7 +66,7 @@ public class LuminaClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         instance = this;
-        LOGGER.info("Initializing Lumina Client 2.5.1 for Minecraft 26.4.1");
+        LOGGER.info("Initializing Lumina Client 2.6.0 for Minecraft 26.4.1");
 
         discoveryCache = new WorldDiscoveryCache();
         soundTracker = new SoundTracker();
@@ -181,9 +181,12 @@ public class LuminaClient implements ClientModInitializer {
         if (base != null) {
             BlockPos p = base.anchor();
             int d = (int) Math.round(pos.distanceTo(base.center()));
-            source.sendFeedback(Component.literal("[Lumina] Nearest " + base.tier().label + " Base (" + base.depth() + "m deep): ")
+            String detail = (base.statusReason() != null && !base.statusReason().isEmpty())
+                    ? (base.statusReason() + " | " + base.evidenceSummary())
+                    : base.evidenceSummary();
+            source.sendFeedback(Component.literal("[Lumina] Nearest " + base.tier().label + " Base [" + base.status().badge + "] (" + base.depth() + "m deep): ")
                     .withStyle(ChatFormatting.LIGHT_PURPLE)
-                    .append(Component.literal(p.getX() + ", " + p.getY() + ", " + p.getZ() + " (" + d + "m) — " + base.evidenceSummary()).withStyle(ChatFormatting.AQUA)));
+                    .append(Component.literal(p.getX() + ", " + p.getY() + ", " + p.getZ() + " (" + d + "m) — " + detail).withStyle(ChatFormatting.AQUA)));
         }
         if (stash != null) {
             BlockPos p = stash.anchor();

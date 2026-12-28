@@ -379,11 +379,16 @@ public final class FinderRenderer {
                 if (rangeCheckSq > maxRangeSq) continue;
                 double dist = Math.sqrt(camPos.distanceToSqr(b.center()));
 
-                int tierRgb = baseMod.getColorForTier(b.tier());
-                int rgb = resolveBaseColor(baseMod, tierRgb, b.anchor(), dist, maxRange);
+                int baseRgb = baseMod.getColorForBase(b.tier(), b.status());
+                int rgb = resolveBaseColor(baseMod, baseRgb, b.anchor(), dist, maxRange);
                 String suffix = b.loaded() ? "" : "*";
-                String titleTag = "▼ " + b.tier().label.toUpperCase() + " BASE [" + b.depth() + "m deep] • " + Math.round(dist) + "m" + suffix;
-                bases.add(new BaseHighlight(b.center(), b.footprint(), b.surfaceY(), b.depth(), rgb, dist, titleTag, b.evidenceSummary(), b.loaded()));
+                String titleTag = (b.status() == BaseFinderModule.BaseStatus.NATURAL_HINT)
+                        ? ("▼ NATURAL CLUE [" + b.depth() + "m deep] • " + Math.round(dist) + "m" + suffix)
+                        : ("▼ " + b.tier().label.toUpperCase() + " BASE [" + b.status().badge + "] • " + b.depth() + "m deep • " + Math.round(dist) + "m" + suffix);
+                String evidenceTag = (b.statusReason() != null && !b.statusReason().isEmpty())
+                        ? (b.statusReason() + " | " + b.evidenceSummary())
+                        : b.evidenceSummary();
+                bases.add(new BaseHighlight(b.center(), b.footprint(), b.surfaceY(), b.depth(), rgb, dist, titleTag, evidenceTag, b.loaded()));
             }
             extractedBases = bases;
         } else {
