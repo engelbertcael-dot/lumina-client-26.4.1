@@ -2,12 +2,14 @@ package com.lumina.client.render;
 
 import com.lumina.client.LuminaClient;
 import com.lumina.client.module.impl.BaseFinderModule;
+import com.lumina.client.module.impl.DebrisFinderModule;
 import com.lumina.client.module.impl.FreecamModule;
 import com.lumina.client.module.impl.SoundFinderModule;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.util.ColorUtil;
 import com.lumina.client.world.BaseDetector;
+import com.lumina.client.world.DebrisScanner;
 import com.lumina.client.world.FreecamController;
 import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
@@ -117,12 +119,32 @@ public final class FinderRenderer {
     ) {
     }
 
+    private record DebrisBoxHighlight(
+            AABB box,
+            Vec3 center,
+            int rgb,
+            double distance,
+            boolean loaded
+    ) {
+    }
+
+    private record DebrisVeinHighlight(
+            Vec3 center,
+            int rgb,
+            double distance,
+            String label,
+            boolean loaded
+    ) {
+    }
+
     private static volatile List<StorageHighlight> extractedStorages = List.of();
     private static volatile List<SpawnerHighlight> extractedSpawners = List.of();
     private static volatile List<StashHighlight> extractedStashes = List.of();
     private static volatile List<SoundPingHighlight> extractedSoundPings = List.of();
     private static volatile List<SoundHotspotHighlight> extractedSoundHotspots = List.of();
     private static volatile List<BaseHighlight> extractedBases = List.of();
+    private static volatile List<DebrisBoxHighlight> extractedDebrisBoxes = List.of();
+    private static volatile List<DebrisVeinHighlight> extractedDebrisVeins = List.of();
     private static volatile BodyMarkerHighlight extractedBodyMarker = null;
     private static volatile Vec3 extractedTracerOrigin = Vec3.ZERO;
 
@@ -143,6 +165,8 @@ public final class FinderRenderer {
             extractedSoundPings = List.of();
             extractedSoundHotspots = List.of();
             extractedBases = List.of();
+            extractedDebrisBoxes = List.of();
+            extractedDebrisVeins = List.of();
             extractedBodyMarker = null;
             return;
         }
@@ -150,28 +174,34 @@ public final class FinderRenderer {
         WorldDiscoveryCache cache = LuminaClient.getInstance().getDiscoveryCache();
         SoundTracker soundTracker = LuminaClient.getInstance().getSoundTracker();
         BaseDetector baseDetector = LuminaClient.getInstance().getBaseDetector();
+        DebrisScanner debrisScanner = LuminaClient.getInstance().getDebrisScanner();
         FreecamController freecam = LuminaClient.getInstance().getFreecamController();
         StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
         SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
         SoundFinderModule soundMod = LuminaClient.getInstance().getModuleManager().get(SoundFinderModule.class);
         BaseFinderModule baseMod = LuminaClient.getInstance().getModuleManager().get(BaseFinderModule.class);
+        DebrisFinderModule debrisMod = LuminaClient.getInstance().getModuleManager().get(DebrisFinderModule.class);
         FreecamModule freecamMod = LuminaClient.getInstance().getModuleManager().get(FreecamModule.class);
 
         boolean showStorage = storageMod != null && storageMod.isEnabled();
         boolean showSpawner = spawnerMod != null && spawnerMod.isEnabled();
         boolean showSound = soundMod != null && soundMod.isEnabled();
         boolean showBases = baseMod != null && baseMod.isEnabled();
+        boolean showDebris = debrisMod != null && debrisMod.isEnabled();
         boolean showBody = freecam != null && freecam.isActive() && freecamMod != null && freecamMod.showBodyMarker.get();
 
-        if (!showStorage && !showSpawner && !showSound && !showBases && !showBody) {
+        if (!showStorage && !showSpawner && !showSound && !showBases && !showDebris && !showBody) {
             if (storageMod != null) storageMod.setLastFoundCount(0);
             if (spawnerMod != null) spawnerMod.setLastFoundCount(0);
+            if (debrisMod != null) debrisMod.setFoundCount(0);
             extractedStorages = List.of();
             extractedSpawners = List.of();
             extractedStashes = List.of();
             extractedSoundPings = List.of();
             extractedSoundHotspots = List.of();
             extractedBases = List.of();
+            extractedDebrisBoxes = List.of();
+            extractedDebrisVeins = List.of();
             extractedBodyMarker = null;
             return;
         }
@@ -395,6 +425,53 @@ public final class FinderRenderer {
             extractedBases = List.of();
         }
 
+        // Extract DebrisFinder Ancient Debris blocks & veins
+        if (showDebris && debrisScanner != null) {
+            double maxRange = debrisMod.maxRange.get();
+            double maxRangeSq = maxRange * maxRange;
+            int minY = debrisMod.minY.getInt();
+            int maxY = debrisMod.maxY.getInt();
+            boolean allowUnloaded = debrisMod.rememberUnloaded.get();
+            double inset = debrisMod.boxShrink.get();
+
+            List<DebrisBoxHighlight> boxes = new ArrayList<>();
+            for (List<DebrisScanner.DebrisBlock> chunkList : debrisScanner.getAllDebrisChunks()) {
+                for (DebrisScanner.DebrisBlock entry : chunkList) {
+                    boolean loaded = debrisScanner.isChunkLoaded(entry.chunkKey());
+                    if (!loaded && !allowUnloaded) continue;
+                    int y = entry.pos().getY();
+                    if (y < minY || y > maxY) continue;
+
+                    Vec3 center = entry.center();
+                    double distSq = camPos.distanceToSqr(center);
+                    if (distSq > maxRangeSq) continue;
+                    double dist = Math.sqrt(distSq);
+
+                    int rgb = resolveDebrisColor(debrisMod, entry.pos(), dist, maxRange);
+                    boxes.add(new DebrisBoxHighlight(createBlockBox(entry.pos(), inset, 0.0), center, rgb, dist, loaded));
+                }
+            }
+            debrisMod.setFoundCount(boxes.size());
+            extractedDebrisBoxes = boxes;
+
+            List<DebrisVeinHighlight> veins = new ArrayList<>();
+            for (DebrisScanner.DebrisVein v : debrisScanner.getVeins()) {
+                if (!v.loaded() && !allowUnloaded) continue;
+                double distSq = camPos.distanceToSqr(v.center());
+                if (distSq > maxRangeSq) continue;
+                double dist = Math.sqrt(distSq);
+                int rgb = resolveDebrisColor(debrisMod, v.anchor(), dist, maxRange);
+                String tag = "Debris" + (v.size() > 1 ? " x" + v.size() : "") + " (Y:" + v.anchor().getY() + ") • " + Math.round(dist) + "m" + (v.loaded() ? "" : "*");
+                veins.add(new DebrisVeinHighlight(v.center(), rgb, dist, tag, v.loaded()));
+            }
+            veins.sort(Comparator.comparingDouble(DebrisVeinHighlight::distance));
+            extractedDebrisVeins = veins;
+        } else {
+            if (debrisMod != null) debrisMod.setFoundCount(0);
+            extractedDebrisBoxes = List.of();
+            extractedDebrisVeins = List.of();
+        }
+
         // Extract Freecam parked-body return marker
         if (showBody) {
             Minecraft mc = Minecraft.getInstance();
@@ -416,6 +493,7 @@ public final class FinderRenderer {
         SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
         SoundFinderModule soundMod = LuminaClient.getInstance().getModuleManager().get(SoundFinderModule.class);
         BaseFinderModule baseMod = LuminaClient.getInstance().getModuleManager().get(BaseFinderModule.class);
+        DebrisFinderModule debrisMod = LuminaClient.getInstance().getModuleManager().get(DebrisFinderModule.class);
 
         List<StorageHighlight> storages = extractedStorages;
         List<SpawnerHighlight> spawners = extractedSpawners;
@@ -423,12 +501,15 @@ public final class FinderRenderer {
         List<SoundPingHighlight> soundPings = extractedSoundPings;
         List<SoundHotspotHighlight> soundHotspots = extractedSoundHotspots;
         List<BaseHighlight> bases = extractedBases;
+        List<DebrisBoxHighlight> debrisBoxes = extractedDebrisBoxes;
+        List<DebrisVeinHighlight> debrisVeins = extractedDebrisVeins;
         BodyMarkerHighlight bodyMarker = extractedBodyMarker;
 
         if (((storages.isEmpty() && stashes.isEmpty()) || storageMod == null || !storageMod.isEnabled())
                 && (spawners.isEmpty() || spawnerMod == null || !spawnerMod.isEnabled())
                 && ((soundPings.isEmpty() && soundHotspots.isEmpty()) || soundMod == null || !soundMod.isEnabled())
                 && (bases.isEmpty() || baseMod == null || !baseMod.isEnabled())
+                && (debrisBoxes.isEmpty() || debrisMod == null || !debrisMod.isEnabled())
                 && bodyMarker == null) {
             return;
         }
@@ -816,6 +897,70 @@ public final class FinderRenderer {
             }
         }
 
+        // Render DebrisFinder Ancient Debris highlights, beams, vein labels & tracers
+        if (debrisMod != null && debrisMod.isEnabled() && !debrisBoxes.isEmpty()) {
+            DrawableGizmoPrimitives target = debrisMod.throughWalls.get() ? alwaysOnTopPrimitives : standardPrimitives;
+            DebrisFinderModule.RenderMode mode = debrisMod.renderMode.get();
+
+            float baseOutlineAlpha = debrisMod.outlineOpacity.getFloat() / 100.0f;
+            float baseFillAlpha = debrisMod.fillOpacity.getFloat() / 100.0f;
+            float baseWidth = debrisMod.lineWidth.getFloat();
+            boolean drawBeams = debrisMod.skyBeams.get() || mode == DebrisFinderModule.RenderMode.BEACON;
+            double beamH = debrisMod.beamHeight.get();
+            boolean drawLabels = debrisMod.showLabels.get();
+            boolean drawTracers = debrisMod.tracers.get();
+            float tracerAlpha = debrisMod.tracerOpacity.getFloat() / 100.0f;
+
+            float pulseMul = (mode == DebrisFinderModule.RenderMode.PULSE)
+                    ? ColorUtil.pulseFactor(debrisMod.pulseSpeed.get())
+                    : 1.0f;
+
+            for (DebrisBoxHighlight item : debrisBoxes) {
+                float cacheMul = item.loaded() ? 1.0f : 0.78f;
+                int outlineArgb = ColorUtil.withAlpha(item.rgb(), baseOutlineAlpha * pulseMul * cacheMul);
+                int fillArgb = ColorUtil.withAlpha(item.rgb(), baseFillAlpha * pulseMul * cacheMul);
+
+                switch (mode) {
+                    case BOTH, PULSE, BEACON -> emitBox(target, item.box(), outlineArgb, fillArgb, baseWidth, true, true);
+                    case OUTLINE -> emitBox(target, item.box(), outlineArgb, 0, baseWidth, true, false);
+                    case FILL -> emitBox(target, item.box(), 0, fillArgb, baseWidth, false, true);
+                    case CORNERS -> {
+                        if (baseFillAlpha > 0.01f) {
+                            emitBox(target, item.box(), 0, fillArgb, baseWidth, false, true);
+                        }
+                        if (baseOutlineAlpha > 0.01f) {
+                            emitCorners(target, item.box(), outlineArgb, baseWidth);
+                        }
+                    }
+                }
+            }
+
+            int veinLabels = 0;
+            for (DebrisVeinHighlight vein : debrisVeins) {
+                float cacheMul = vein.loaded() ? 1.0f : 0.78f;
+                if (drawBeams) {
+                    AABB anchorBox = new AABB(
+                            vein.center().x - 0.25, vein.center().y - 0.5, vein.center().z - 0.25,
+                            vein.center().x + 0.25, vein.center().y + 0.5, vein.center().z + 0.25
+                    );
+                    emitBeaconColumn(target, anchorBox, vein.rgb(), baseOutlineAlpha * pulseMul * cacheMul, baseFillAlpha * pulseMul * cacheMul, baseWidth, beamH, 0.16);
+                }
+
+                if (drawLabels && veinLabels < 48) {
+                    float scale = computeTextScale(vein.distance());
+                    int labelArgb = ColorUtil.withAlpha(ColorUtil.brighten(vein.rgb(), 0.4f), 1.0f);
+                    Vec3 labelPos = new Vec3(vein.center().x, vein.center().y + 0.95 + Math.min(2.2, vein.distance() * 0.012), vein.center().z);
+                    target.addText(labelPos, vein.label(), TextGizmo.Style.forColorAndCentered(labelArgb).withScale(scale));
+                    veinLabels++;
+                }
+
+                if (drawTracers && tracerAlpha > 0.01f) {
+                    int tracerArgb = ColorUtil.withAlpha(vein.rgb(), tracerAlpha * cacheMul);
+                    target.addLine(tracerOrigin, vein.center(), tracerArgb, Math.max(1.0f, baseWidth * 0.75f));
+                }
+            }
+        }
+
         // Render Freecam parked-body return marker
         if (bodyMarker != null) {
             int outlineArgb = ColorUtil.withAlpha(bodyMarker.rgb(), 0.92f);
@@ -1005,6 +1150,21 @@ public final class FinderRenderer {
             }
             case RAINBOW -> {
                 double spatialOffset = ((pos.getX() * 7 + pos.getY() * 11 + pos.getZ() * 13) & 0xFF) / 255.0 * 0.35;
+                yield ColorUtil.rainbowRgb(mod.rainbowSpeed.get(), spatialOffset);
+            }
+        };
+    }
+
+    private static int resolveDebrisColor(DebrisFinderModule mod, BlockPos pos, double dist, double maxRange) {
+        return switch (mod.colorMode.get()) {
+            case CUSTOM -> mod.debrisColor.getRgb();
+            case Y_LEVEL -> pos.getY() <= 24 ? mod.debrisColor.getRgb() : mod.highYColor.getRgb();
+            case DISTANCE -> {
+                float t = (float) Math.clamp(dist / Math.max(1.0, maxRange), 0.0, 1.0);
+                yield ColorUtil.lerpRgb(mod.debrisColor.getRgb(), mod.farColor.getRgb(), t);
+            }
+            case RAINBOW -> {
+                double spatialOffset = ((pos.getX() * 13 + pos.getY() * 7 + pos.getZ() * 17) & 0xFF) / 255.0 * 0.35;
                 yield ColorUtil.rainbowRgb(mod.rainbowSpeed.get(), spatialOffset);
             }
         };
