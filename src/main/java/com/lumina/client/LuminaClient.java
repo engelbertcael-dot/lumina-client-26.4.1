@@ -6,10 +6,12 @@ import com.lumina.client.module.Module;
 import com.lumina.client.module.ModuleManager;
 import com.lumina.client.module.impl.ClickGuiModule;
 import com.lumina.client.module.impl.HudModule;
+import com.lumina.client.module.impl.SoundFinderModule;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.render.FinderRenderer;
 import com.lumina.client.render.HudRenderer;
+import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
@@ -44,6 +46,7 @@ public class LuminaClient implements ClientModInitializer {
     private ConfigManager configManager;
     private ClickGuiModule clickGuiModule;
     private WorldDiscoveryCache discoveryCache;
+    private SoundTracker soundTracker;
     private KeyMapping openGuiKey;
 
     private final Set<Integer> pressedModuleKeys = new HashSet<>();
@@ -57,13 +60,15 @@ public class LuminaClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         instance = this;
-        LOGGER.info("Initializing Lumina Client 2.0.0 for Minecraft 26.4.1");
+        LOGGER.info("Initializing Lumina Client 2.1.0 for Minecraft 26.4.1");
 
         discoveryCache = new WorldDiscoveryCache();
+        soundTracker = new SoundTracker();
 
         moduleManager = new ModuleManager();
         moduleManager.register(new StorageFinderModule());
         moduleManager.register(new SpawnerFinderModule());
+        moduleManager.register(new SoundFinderModule());
         moduleManager.register(new HudModule());
         clickGuiModule = moduleManager.register(new ClickGuiModule());
 
@@ -103,9 +108,10 @@ public class LuminaClient implements ClientModInitializer {
                         }))
                         .then(ClientCommands.literal("clear").executes(ctx -> {
                             discoveryCache.clear();
+                            soundTracker.clear();
                             ctx.getSource().sendFeedback(Component.literal("[Lumina] ")
                                     .withStyle(ChatFormatting.LIGHT_PURPLE)
-                                    .append(Component.literal("Cleared discovery cache.").withStyle(ChatFormatting.WHITE)));
+                                    .append(Component.literal("Cleared discovery & sound cache.").withStyle(ChatFormatting.WHITE)));
                             return 1;
                         }))
                         .then(ClientCommands.literal("nearest").executes(ctx -> {
@@ -115,6 +121,7 @@ public class LuminaClient implements ClientModInitializer {
                         .then(ClientCommands.literal("toggle")
                                 .then(ClientCommands.literal("storagefinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), StorageFinderModule.class)))
                                 .then(ClientCommands.literal("spawnerfinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), SpawnerFinderModule.class)))
+                                .then(ClientCommands.literal("soundfinder").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), SoundFinderModule.class)))
                                 .then(ClientCommands.literal("hud").executes(ctx -> toggleModuleFromCmd(ctx.getSource(), HudModule.class)))
                         )
         ));
@@ -137,15 +144,18 @@ public class LuminaClient implements ClientModInitializer {
         Vec3 pos = source.getPosition();
         StorageFinderModule storageMod = moduleManager.get(StorageFinderModule.class);
         SpawnerFinderModule spawnerMod = moduleManager.get(SpawnerFinderModule.class);
+        SoundFinderModule soundMod = moduleManager.get(SoundFinderModule.class);
 
         WorldDiscoveryCache.StashCluster stash = discoveryCache.findNearestStash(pos);
         WorldDiscoveryCache.CachedStorage storage = discoveryCache.findNearestStorage(pos, storageMod);
         WorldDiscoveryCache.CachedSpawner spawner = discoveryCache.findNearestSpawner(pos, spawnerMod);
+        SoundTracker.BaseHotspot soundBase = soundMod != null ? soundTracker.findNearestHotspot(pos, soundMod.baseHotspotThreshold.getInt()) : null;
+        SoundTracker.SoundPing soundPing = soundTracker.findNearestPing(pos, soundMod);
 
-        if (stash == null && storage == null && spawner == null) {
+        if (stash == null && storage == null && spawner == null && soundBase == null && soundPing == null) {
             source.sendFeedback(Component.literal("[Lumina] ")
                     .withStyle(ChatFormatting.LIGHT_PURPLE)
-                    .append(Component.literal("No storages or spawners discovered yet.").withStyle(ChatFormatting.GRAY)));
+                    .append(Component.literal("No storages, spawners, or sound pings detected yet.").withStyle(ChatFormatting.GRAY)));
             return;
         }
         if (stash != null) {
@@ -169,10 +179,25 @@ public class LuminaClient implements ClientModInitializer {
                     .withStyle(ChatFormatting.LIGHT_PURPLE)
                     .append(Component.literal(p.getX() + ", " + p.getY() + ", " + p.getZ() + " (" + d + "m)").withStyle(ChatFormatting.AQUA)));
         }
+        if (soundBase != null) {
+            BlockPos p = soundBase.anchor();
+            int d = (int) Math.round(pos.distanceTo(soundBase.center()));
+            source.sendFeedback(Component.literal("[Lumina] Nearest Sound Base (" + soundBase.hitCount() + "x): ")
+                    .withStyle(ChatFormatting.GOLD)
+                    .append(Component.literal(p.getX() + ", " + p.getY() + ", " + p.getZ() + " (" + d + "m)").withStyle(ChatFormatting.AQUA)));
+        }
+        if (soundPing != null) {
+            BlockPos p = soundPing.blockPos();
+            int d = (int) Math.round(pos.distanceTo(soundPing.pos()));
+            source.sendFeedback(Component.literal("[Lumina] Nearest " + soundPing.category().label + " Sound (" + soundPing.soundName() + "): ")
+                    .withStyle(ChatFormatting.AQUA)
+                    .append(Component.literal(p.getX() + ", " + p.getY() + ", " + p.getZ() + " (" + d + "m)").withStyle(ChatFormatting.YELLOW)));
+        }
     }
 
     private void onClientTick(Minecraft mc) {
         discoveryCache.onClientTick(mc);
+        soundTracker.onClientTick(mc);
 
         if (pendingOpenGui) {
             pendingOpenGui = false;
@@ -262,6 +287,10 @@ public class LuminaClient implements ClientModInitializer {
 
     public WorldDiscoveryCache getDiscoveryCache() {
         return discoveryCache;
+    }
+
+    public SoundTracker getSoundTracker() {
+        return soundTracker;
     }
 
     public boolean matchesOpenGuiKey(KeyEvent event) {

@@ -271,7 +271,7 @@ public class ClickGuiScreen extends Screen {
         int titleEnd = badgeX + 22 + font.width("LUMINA") + 6;
 
         // Version pill
-        String verText = "2.0 • 26.4.1";
+        String verText = "2.1 • 26.4.1";
         int verW = font.width(verText) + 10;
         UiDraw.fillRounded(g, titleEnd, wy + 10, verW, 14, 4, ColorUtil.withAlpha(accent, 0.18f * open));
         UiDraw.outlineRounded(g, titleEnd, wy + 10, verW, 14, 4, ColorUtil.withAlpha(accent, 0.42f * open));
@@ -324,6 +324,7 @@ public class ClickGuiScreen extends Screen {
         g.centeredText(font, clearLabel, clearX + clearW / 2, clearY + 5, ColorUtil.withAlpha(clearHover ? 0xFFFFFF : theme.textMuted, open));
         hitRects.add(new HitRect(clearX, clearY, clearW, closeH, () -> {
             LuminaClient.getInstance().getDiscoveryCache().clear();
+            LuminaClient.getInstance().getSoundTracker().clear();
         }, null));
     }
 

@@ -1,9 +1,11 @@
 package com.lumina.client.render;
 
 import com.lumina.client.LuminaClient;
+import com.lumina.client.module.impl.SoundFinderModule;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.util.ColorUtil;
+import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
@@ -61,9 +63,30 @@ public final class FinderRenderer {
     ) {
     }
 
+    private record SoundPingHighlight(
+            Vec3 pos,
+            int rgb,
+            double distance,
+            float ageFraction,
+            String label,
+            boolean loud
+    ) {
+    }
+
+    private record SoundHotspotHighlight(
+            Vec3 center,
+            int hits,
+            double distance,
+            int rgb,
+            String label
+    ) {
+    }
+
     private static volatile List<StorageHighlight> extractedStorages = List.of();
     private static volatile List<SpawnerHighlight> extractedSpawners = List.of();
     private static volatile List<StashHighlight> extractedStashes = List.of();
+    private static volatile List<SoundPingHighlight> extractedSoundPings = List.of();
+    private static volatile List<SoundHotspotHighlight> extractedSoundHotspots = List.of();
     private static volatile Vec3 extractedTracerOrigin = Vec3.ZERO;
 
     private FinderRenderer() {
@@ -80,22 +103,29 @@ public final class FinderRenderer {
             extractedStorages = List.of();
             extractedSpawners = List.of();
             extractedStashes = List.of();
+            extractedSoundPings = List.of();
+            extractedSoundHotspots = List.of();
             return;
         }
 
         WorldDiscoveryCache cache = LuminaClient.getInstance().getDiscoveryCache();
+        SoundTracker soundTracker = LuminaClient.getInstance().getSoundTracker();
         StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
         SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
+        SoundFinderModule soundMod = LuminaClient.getInstance().getModuleManager().get(SoundFinderModule.class);
 
         boolean showStorage = storageMod != null && storageMod.isEnabled();
         boolean showSpawner = spawnerMod != null && spawnerMod.isEnabled();
+        boolean showSound = soundMod != null && soundMod.isEnabled();
 
-        if (!showStorage && !showSpawner) {
+        if (!showStorage && !showSpawner && !showSound) {
             if (storageMod != null) storageMod.setLastFoundCount(0);
             if (spawnerMod != null) spawnerMod.setLastFoundCount(0);
             extractedStorages = List.of();
             extractedSpawners = List.of();
             extractedStashes = List.of();
+            extractedSoundPings = List.of();
+            extractedSoundHotspots = List.of();
             return;
         }
 
@@ -220,18 +250,64 @@ public final class FinderRenderer {
             if (spawnerMod != null) spawnerMod.setLastFoundCount(0);
             extractedSpawners = List.of();
         }
+
+        // Extract SoundFinder pings & base hotspots
+        if (showSound && soundTracker != null) {
+            double maxRange = soundMod.maxRange.get();
+            double maxRangeSq = maxRange * maxRange;
+            long now = System.currentTimeMillis();
+            double maxAgeMs = Math.max(1000.0, soundMod.pingDuration.getInt() * 1000.0);
+
+            List<SoundPingHighlight> pings = new ArrayList<>();
+            for (SoundTracker.SoundPing p : soundTracker.getActivePings()) {
+                if (!soundMod.isCategoryEnabled(p.category())) continue;
+                double distSq = camPos.distanceToSqr(p.pos());
+                if (distSq > maxRangeSq) continue;
+                double dist = Math.sqrt(distSq);
+                float ageFrac = (float) Math.clamp((now - p.timestampMs()) / maxAgeMs, 0.0, 1.0);
+                int baseRgb = soundMod.getColorForCategory(p.category());
+                int rgb = resolveSoundColor(soundMod, baseRgb, p.blockPos(), dist, maxRange);
+                String tag = p.category().label + ": " + p.soundName() + " " + Math.round(dist) + "m";
+                boolean loud = p.category() == SoundFinderModule.SoundCategory.GLOBAL;
+                pings.add(new SoundPingHighlight(p.pos(), rgb, dist, ageFrac, tag, loud));
+            }
+            extractedSoundPings = pings;
+
+            if (soundMod.rememberBaseHotspots.get()) {
+                List<SoundHotspotHighlight> hotspots = new ArrayList<>();
+                int minHits = soundMod.baseHotspotThreshold.getInt();
+                for (SoundTracker.BaseHotspot h : soundTracker.getConfirmedHotspots(minHits)) {
+                    double distSq = camPos.distanceToSqr(h.center());
+                    if (distSq > maxRangeSq) continue;
+                    double dist = Math.sqrt(distSq);
+                    int rgb = resolveSoundColor(soundMod, soundMod.baseColor.getRgb(), h.anchor(), dist, maxRange);
+                    String tag = "SOUND BASE (" + h.hitCount() + "x) • " + Math.round(dist) + "m";
+                    hotspots.add(new SoundHotspotHighlight(h.center(), h.hitCount(), dist, rgb, tag));
+                }
+                extractedSoundHotspots = hotspots;
+            } else {
+                extractedSoundHotspots = List.of();
+            }
+        } else {
+            extractedSoundPings = List.of();
+            extractedSoundHotspots = List.of();
+        }
     }
 
     private static void onBeforeGizmos(LevelSubmitContext context) {
         StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
         SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
+        SoundFinderModule soundMod = LuminaClient.getInstance().getModuleManager().get(SoundFinderModule.class);
 
         List<StorageHighlight> storages = extractedStorages;
         List<SpawnerHighlight> spawners = extractedSpawners;
         List<StashHighlight> stashes = extractedStashes;
+        List<SoundPingHighlight> soundPings = extractedSoundPings;
+        List<SoundHotspotHighlight> soundHotspots = extractedSoundHotspots;
 
-        if ((storages.isEmpty() && stashes.isEmpty() || storageMod == null || !storageMod.isEnabled())
-                && (spawners.isEmpty() || spawnerMod == null || !spawnerMod.isEnabled())) {
+        if (((storages.isEmpty() && stashes.isEmpty()) || storageMod == null || !storageMod.isEnabled())
+                && (spawners.isEmpty() || spawnerMod == null || !spawnerMod.isEnabled())
+                && ((soundPings.isEmpty() && soundHotspots.isEmpty()) || soundMod == null || !soundMod.isEnabled())) {
             return;
         }
 
@@ -385,6 +461,97 @@ public final class FinderRenderer {
             }
         }
 
+        // Render SoundFinder pings & detected base hotspots
+        if (soundMod != null && soundMod.isEnabled()) {
+            DrawableGizmoPrimitives target = soundMod.throughWalls.get() ? alwaysOnTopPrimitives : standardPrimitives;
+            SoundFinderModule.RenderMode mode = soundMod.renderMode.get();
+
+            float baseOutlineAlpha = soundMod.outlineOpacity.getFloat() / 100.0f;
+            float baseFillAlpha = soundMod.fillOpacity.getFloat() / 100.0f;
+            float baseWidth = soundMod.lineWidth.getFloat();
+            boolean drawBeams = soundMod.skyBeams.get() || mode == SoundFinderModule.RenderMode.BEACON;
+            double beamH = soundMod.beamHeight.get();
+            boolean drawLabels = soundMod.showLabels.get();
+            boolean drawTracers = soundMod.tracers.get();
+            float tracerAlpha = soundMod.tracerOpacity.getFloat() / 100.0f;
+
+            float pulseMul = (mode == SoundFinderModule.RenderMode.PULSE) ? ColorUtil.pulseFactor(1.6) : 1.0f;
+            double seconds = System.currentTimeMillis() / 1000.0;
+
+            for (SoundPingHighlight ping : soundPings) {
+                // Smooth fade out during the last 35% of ping lifetime
+                float fade = ping.ageFraction() < 0.65f ? 1.0f : Math.clamp(1.0f - (ping.ageFraction() - 0.65f) / 0.35f, 0.0f, 1.0f);
+                float strokeW = Math.min(6.0f, baseWidth + (float) (ping.distance() / 180.0));
+                int outlineArgb = ColorUtil.withAlpha(ping.rgb(), baseOutlineAlpha * fade * pulseMul);
+                int fillArgb = ColorUtil.withAlpha(ping.rgb(), baseFillAlpha * fade * pulseMul);
+
+                double half = 0.32 + Math.min(1.0, ping.distance() * 0.005);
+                AABB markerBox = new AABB(
+                        ping.pos().x - half, ping.pos().y - half, ping.pos().z - half,
+                        ping.pos().x + half, ping.pos().y + half, ping.pos().z + half
+                );
+
+                // Expanding sonar wave ring for SONAR, BOTH, PULSE
+                if (mode == SoundFinderModule.RenderMode.SONAR || mode == SoundFinderModule.RenderMode.BOTH || mode == SoundFinderModule.RenderMode.PULSE) {
+                    float wavePhase = (float) ((seconds * 0.85 + (ping.pos().x * 0.13)) % 1.0);
+                    float radius = 0.6f + wavePhase * (float) (2.8 + Math.min(4.0, ping.distance() * 0.018));
+                    int ringArgb = ColorUtil.withAlpha(ping.rgb(), baseOutlineAlpha * fade * (1.0f - wavePhase * 0.72f));
+                    new CircleGizmo(ping.pos(), radius, CircleGizmo.Plane.XZ, GizmoStyle.stroke(ringArgb, strokeW)).emit(target, 1.0f);
+                }
+
+                if (mode == SoundFinderModule.RenderMode.BOX || mode == SoundFinderModule.RenderMode.BOTH
+                        || mode == SoundFinderModule.RenderMode.BEACON || mode == SoundFinderModule.RenderMode.PULSE
+                        || mode == SoundFinderModule.RenderMode.SONAR) {
+                    emitBox(target, markerBox, outlineArgb, fillArgb, strokeW, true, mode != SoundFinderModule.RenderMode.SONAR || baseFillAlpha > 0.01f);
+                }
+
+                if ((mode == SoundFinderModule.RenderMode.BEACON) || (drawBeams && ping.loud())) {
+                    emitBeaconColumn(target, markerBox, ping.rgb(), baseOutlineAlpha * fade, baseFillAlpha * fade, strokeW, beamH, 0.22);
+                }
+
+                if (drawLabels && fade > 0.08f) {
+                    float scale = computeTextScale(ping.distance()) * 1.05f;
+                    int labelArgb = ColorUtil.withAlpha(ColorUtil.brighten(ping.rgb(), 0.38f), Math.max(0.25f, fade));
+                    Vec3 labelPos = new Vec3(ping.pos().x, markerBox.maxY + 0.65 + Math.min(3.0, ping.distance() * 0.014), ping.pos().z);
+                    target.addText(labelPos, ping.label(), TextGizmo.Style.forColorAndCentered(labelArgb).withScale(scale));
+                }
+
+                if (drawTracers && tracerAlpha > 0.01f && fade > 0.05f) {
+                    int tracerArgb = ColorUtil.withAlpha(ping.rgb(), tracerAlpha * fade);
+                    target.addLine(tracerOrigin, ping.pos(), tracerArgb, Math.max(1.0f, strokeW * 0.75f));
+                }
+            }
+
+            // Render Confirmed Persistent Base Sound Hotspots
+            for (SoundHotspotHighlight hotspot : soundHotspots) {
+                float strokeW = Math.min(6.0f, baseWidth + (float) (hotspot.distance() / 160.0));
+                double half = 0.6 + Math.min(1.4, hotspot.distance() * 0.007);
+                AABB anchorBox = new AABB(
+                        hotspot.center().x - half, hotspot.center().y - 0.5, hotspot.center().z - half,
+                        hotspot.center().x + half, hotspot.center().y + 0.5, hotspot.center().z + half
+                );
+
+                int ringArgb = ColorUtil.withAlpha(hotspot.rgb(), Math.max(0.65f, baseOutlineAlpha));
+                new CircleGizmo(hotspot.center(), 3.2f, CircleGizmo.Plane.XZ, GizmoStyle.stroke(ringArgb, strokeW)).emit(target, 1.0f);
+
+                if (drawBeams) {
+                    emitBeaconColumn(target, anchorBox, hotspot.rgb(), Math.max(0.75f, baseOutlineAlpha), Math.max(0.22f, baseFillAlpha), strokeW, beamH + 16.0, 0.30);
+                }
+
+                if (drawLabels) {
+                    float scale = computeTextScale(hotspot.distance()) * 1.15f;
+                    int labelArgb = ColorUtil.withAlpha(ColorUtil.brighten(hotspot.rgb(), 0.4f), 1.0f);
+                    Vec3 labelPos = new Vec3(hotspot.center().x, hotspot.center().y + 2.2 + Math.min(5.0, hotspot.distance() * 0.018), hotspot.center().z);
+                    target.addText(labelPos, hotspot.label(), TextGizmo.Style.forColorAndCentered(labelArgb).withScale(scale));
+                }
+
+                if (drawTracers && tracerAlpha > 0.01f) {
+                    int tracerArgb = ColorUtil.withAlpha(hotspot.rgb(), tracerAlpha);
+                    target.addLine(tracerOrigin, hotspot.center(), tracerArgb, Math.max(1.0f, strokeW * 0.8f));
+                }
+            }
+        }
+
         if (!standardPrimitives.isEmpty()) {
             standardPrimitives.submit(context.submitNodeCollector(), context.levelState().cameraRenderState, false);
         }
@@ -525,6 +692,21 @@ public final class FinderRenderer {
             }
             case RAINBOW -> {
                 double spatialOffset = ((pos.getX() * 11 + pos.getY() * 5 + pos.getZ() * 19) & 0xFF) / 255.0 * 0.35;
+                yield ColorUtil.rainbowRgb(mod.rainbowSpeed.get(), spatialOffset);
+            }
+        };
+    }
+
+    private static int resolveSoundColor(SoundFinderModule mod, int catRgb, BlockPos pos, double dist, double maxRange) {
+        return switch (mod.colorMode.get()) {
+            case BY_CATEGORY -> catRgb;
+            case UNIFIED -> mod.unifiedColor.getRgb();
+            case DISTANCE -> {
+                float t = (float) Math.clamp(dist / Math.max(1.0, maxRange), 0.0, 1.0);
+                yield ColorUtil.lerpRgb(mod.unifiedColor.getRgb(), mod.farColor.getRgb(), t);
+            }
+            case RAINBOW -> {
+                double spatialOffset = ((pos.getX() * 9 + pos.getY() * 13 + pos.getZ() * 7) & 0xFF) / 255.0 * 0.35;
                 yield ColorUtil.rainbowRgb(mod.rainbowSpeed.get(), spatialOffset);
             }
         };

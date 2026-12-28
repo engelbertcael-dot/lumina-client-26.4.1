@@ -5,9 +5,11 @@ import com.lumina.client.gui.UiDraw;
 import com.lumina.client.module.Module;
 import com.lumina.client.module.impl.ClickGuiModule;
 import com.lumina.client.module.impl.HudModule;
+import com.lumina.client.module.impl.SoundFinderModule;
 import com.lumina.client.module.impl.SpawnerFinderModule;
 import com.lumina.client.module.impl.StorageFinderModule;
 import com.lumina.client.util.ColorUtil;
+import com.lumina.client.world.SoundTracker;
 import com.lumina.client.world.WorldDiscoveryCache;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.Minecraft;
@@ -55,7 +57,7 @@ public final class HudRenderer {
         // Top-left watermark pill with active keybind hint
         if (hud.showWatermark.get()) {
             String title = "LUMINA";
-            String ver = "2.0";
+            String ver = "2.1";
             String keyHint = "[" + LuminaClient.getInstance().getOpenGuiKeyName() + "]";
             int padX = 7;
             int w = padX * 2 + font.width(title) + 5 + font.width(ver) + 6 + font.width(keyHint) + 4;
@@ -80,8 +82,10 @@ public final class HudRenderer {
         // Nearest-Target Directional Compass Radar
         if (hud.showNearestRadar.get()) {
             WorldDiscoveryCache cache = LuminaClient.getInstance().getDiscoveryCache();
+            SoundTracker soundTracker = LuminaClient.getInstance().getSoundTracker();
             StorageFinderModule storageMod = LuminaClient.getInstance().getModuleManager().get(StorageFinderModule.class);
             SpawnerFinderModule spawnerMod = LuminaClient.getInstance().getModuleManager().get(SpawnerFinderModule.class);
+            SoundFinderModule soundMod = LuminaClient.getInstance().getModuleManager().get(SoundFinderModule.class);
 
             Vec3 playerPos = mc.player.position();
             float playerYaw = mc.player.getYRot();
@@ -109,6 +113,22 @@ public final class HudRenderer {
                     int color = nearestSpawner.trial() ? spawnerMod.trialSpawnerColor.getRgb() : spawnerMod.spawnerColor.getRgb();
                     rows.add(buildRow(playerPos, playerYaw, nearestSpawner.center(), nearestSpawner.pos(),
                             nearestSpawner.mobLabel(), color));
+                }
+            }
+
+            if (soundMod != null && soundMod.isEnabled() && soundTracker != null) {
+                SoundTracker.BaseHotspot hotspot = soundMod.rememberBaseHotspots.get()
+                        ? soundTracker.findNearestHotspot(playerPos, soundMod.baseHotspotThreshold.getInt())
+                        : null;
+                if (hotspot != null) {
+                    rows.add(buildRow(playerPos, playerYaw, hotspot.center(), hotspot.anchor(),
+                            "Sound Base (" + hotspot.hitCount() + "x)", soundMod.baseColor.getRgb()));
+                }
+                SoundTracker.SoundPing nearestPing = soundTracker.findNearestPing(playerPos, soundMod);
+                if (nearestPing != null) {
+                    rows.add(buildRow(playerPos, playerYaw, nearestPing.pos(), nearestPing.blockPos(),
+                            nearestPing.category().label + ": " + nearestPing.soundName(),
+                            soundMod.getColorForCategory(nearestPing.category())));
                 }
             }
 

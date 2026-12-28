@@ -1,34 +1,27 @@
-# Lumina Client v2.0.0 (Minecraft 26.4.1 Fabric)
+# Lumina Client v2.1.0 (Minecraft 26.4.1 Fabric)
 
-A powerful, customizable **Minecraft 26.4.1** Fabric client featuring a modern ClickGUI, long-range **StorageFinder** & **Stash Locator**, long-range **SpawnerFinder**, persistent discovery memory, and a live directional radar HUD.
+A powerful, customizable **Minecraft 26.4.1** Fabric client featuring a modern ClickGUI, long-range **StorageFinder** & **Stash Locator**, long-range **SpawnerFinder**, **SoundFinder** (acoustic player & base radar), persistent discovery memory, and a live directional radar HUD.
 
-## What's New in v2.0.0
+## What's New in v2.1.0 — SoundFinder Module
 
-- **Much Longer Range (Up to 2048 Blocks + Full View-Distance Chunk Scanning):**
-  - Hooks directly into chunk load events across your entire render distance (up to 48 chunks / 768m live).
-  - **Persistent Discovery Memory (`Remember Unloaded`):** Automatically remembers discovered chests, shulkers, droppers, stashes, and spawners even after chunks unload behind you, letting you track them from up to **2048 blocks away**.
-  - **Distance Boost (`Distance Scaling`):** Automatically scales distant outlines and strokes so small 1x1 targets remain easy to see hundreds of blocks away.
-- **Long-Range Visual Locators:**
-  - **Sky Beams:** Tall vertical beacons (up to 192m high) above spawners, stashes, and storage blocks.
-  - **3D Distance & Mob Labels:** Floating tags in-world showing block/mob type and distance (e.g. `Skeleton Spawner 240m`, `STASH (14) • 310m`).
-  - **Automatic Stash Detection & Chat Alerts:** Groups clusters of storage blocks into labeled Stashes and prints coordinates in chat when new spawners or stashes are found.
-  - **Nearest-Target Directional Radar HUD:** Live compass arrows (`↑ ↗ → ↘ ↓ ↙ ← ↖`), distance, elevation (`▲/▼`), and XYZ coordinates for the closest Storage, Stash, and Spawner.
-- **More Storage Types:** Chests (with double-chest merge), Shulker Boxes (with optional dye-color matching), Droppers, plus optional Dispensers, Hoppers, Ender Chests, Barrels, Furnaces, and Crafters.
-- **Bulletproof ClickGUI Opening:** Fixed Right Shift detection with a direct keyboard fallback plus `/lumina` client commands (`/lumina`, `/lumina nearest`, `/lumina clear`, `/lumina toggle storagefinder|spawnerfinder|hud`).
+- **Acoustic Player & Base Detection (`SoundFinder`)**:
+  - Hooks directly into Minecraft 26.4.1's `SoundManager` (`SoundEventListener`) to capture 3D world coordinates of incoming sounds with smart self-sound filtering.
+  - **Player Sounds:** Footsteps, mining/placing, combat, bows/crossbows, eating/drinking, swimming, Elytra, firework rockets, ender pearls, and more.
+  - **Base & Redstone Sounds:** Chests, shulkers, doors/gates, pistons, droppers/dispensers, portals, beacons, furnaces, anvils, crafters, enchanting/brewing, minecarts, and sculk sensors.
+  - **Loud & Global Events:** Explosions, TNT, lightning/thunder, Withers, Ender Dragons, raids, end portals, and trial vaults.
+  - **Optional Mob & Villager Farm Detection:** Villager trading halls, iron golems, and farm animals.
+- **Persistent Base Sound Hotspots:** Clusters repeated base sounds within 24 blocks into a persistent **Sound Base** marker with a sky beam, 3D label (`SOUND BASE (5x) • 140m`), HUD radar tracking, and chat alert.
+- **5 Visual Render Modes:** `Sonar` (animated expanding 3D radar rings), `Both`, `Box`, `Beacon`, and `Pulse` — with full color, outline/fill opacity, line width, ping duration, tracers, and through-walls customization.
+
+## Core Modules
+
+- **StorageFinder:** Long-range (up to 2048m with persistent unloaded-chunk memory) highlighter for Chests (double-chest merge), Shulker Boxes (optional dye color), Droppers, plus optional Dispensers, Hoppers, Ender Chests, Barrels, Furnaces, and Crafters — with automatic Stash beacons, 3D labels, and chat alerts.
+- **SpawnerFinder:** Long-range Mob Spawner & Trial Spawner locator with sky beams, 3D mob labels, mob-type auto-coloring, 16-block activation ring, and discovery chat alerts.
+- **HUD Overlay:** Minimal watermark + live directional Nearest Locator compass (`↑ ↗ → ↘ ↓ ↙ ← ↖`) tracking the nearest Stash, Storage, Spawner, Sound Base, and Sound Ping.
+- **ClickGUI (`Right Shift` or `/lumina`):** Modern 3-column interface with search, themes, HSV color pickers, sliders, keybinds, and auto-saved config.
 
 ## Installation
 
-1. Install **Fabric Loader `0.20.1+`** for **Minecraft `26.4.1`**.
-2. Install **Fabric API** for `26.4.1` (`0.170.1+26.4.1`).
-3. Download `lumina-client-2.0.0.jar` from the **Releases** tab and place it in your `mods/` folder.
-4. Launch Minecraft and press **Right Shift** (or type `/lumina` in chat) to open the ClickGUI.
-
-## Building from Source
-
-Requires **JDK 25+**:
-
-```powershell
-.\gradlew.bat build
-```
-
-The built JAR is written to `build/libs/lumina-client-2.0.0.jar`.
+1. Install **Fabric Loader `0.20.1+`** and **Fabric API (`0.170.1+26.4.1`)** for **Minecraft `26.4.1`**.
+2. Download `lumina-client-2.1.0.jar` from **Releases** and drop it into your `mods/` folder.
+3. Press **Right Shift** (or type `/lumina` in chat) to open the ClickGUI.
