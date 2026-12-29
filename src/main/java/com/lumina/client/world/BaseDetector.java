@@ -15,6 +15,8 @@ import net.minecraft.world.level.block.AnvilBlock;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.DoubleBlockCombiner;
 import net.minecraft.world.level.block.NetherPortalBlock;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
@@ -65,18 +67,41 @@ public class BaseDetector {
 
     public enum ClueOrigin {
         STORAGE,
+        ENDER_CHEST,
         BLAST_SURVIVOR,
         WORKSTATION,
         LIGHTING,
         NATURAL_GROWTH
     }
 
+    public enum BlockHighlightKind {
+        CHEST(0xF5A623),
+        SHULKER(0xC06CFF),
+        DROPPER(0x38BDF8),
+        BARREL(0xD97706),
+        ENDER_CHEST(0x10B981),
+        HOPPER(0x94A3B8),
+        FURNACE(0xFB7185),
+        WORKSTATION(0x60A5FA);
+
+        public final int defaultRgb;
+
+        BlockHighlightKind(int defaultRgb) {
+            this.defaultRgb = defaultRgb;
+        }
+    }
+
+    public record BaseBlockOutline(AABB box, BlockHighlightKind kind) {
+    }
+
     public record Clue(
             BlockPos pos,
+            BlockPos connectedPos,
             String label,
             int score,
             boolean playerExclusive,
             ClueOrigin origin,
+            BlockHighlightKind highlightKind,
             boolean needsFloorSupport,
             int surfaceY,
             long chunkKey
@@ -93,6 +118,7 @@ public class BaseDetector {
             Vec3 center,
             BlockPos anchor,
             AABB footprint,
+            List<BaseBlockOutline> storageOutlines,
             int surfaceY,
             int depth,
             int score,
@@ -183,15 +209,16 @@ public class BaseDetector {
         if (mod == null) return;
 
         tickCounter++;
-        if (tickCounter % 15 == 0) {
-            int viewDist = Math.max(10, mc.options.renderDistance().get() + 2);
-            int radius = Math.min(44, viewDist + 1);
+        // Fast full view-distance sync (up to 64 chunk radius) so far-edge bases get detected immediately
+        if (tickCounter % 12 == 0) {
+            int viewDist = Math.max(12, mc.options.renderDistance().get() + 4);
+            int radius = Math.min(64, viewDist);
             int cx = mc.player.chunkPosition().x();
             int cz = mc.player.chunkPosition().z();
             boolean deepEnabled = mod.deepBlockScan.get() || mod.detectNaturalGrowth.get() || mod.detectLighting.get();
 
             Set<Long> activeNow = new HashSet<>();
-            int deepBudget = 20;
+            int deepBudget = 48;
 
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dz = -radius; dz <= radius; dz++) {
@@ -202,7 +229,7 @@ public class BaseDetector {
 
                     boolean needDeep = deepEnabled && !deepScannedChunks.contains(key) && deepBudget > 0;
                     if (needDeep) deepBudget--;
-                    scanChunk(level, chunk, needDeep || (deepEnabled && deepScannedChunks.contains(key) && tickCounter % 90 == 0), mod);
+                    scanChunk(level, chunk, needDeep || (deepEnabled && deepScannedChunks.contains(key) && tickCounter % 96 == 0), mod);
                 }
             }
 
@@ -217,7 +244,7 @@ public class BaseDetector {
             }
         }
 
-        if (dirty || tickCounter % 20 == 0) {
+        if (dirty || tickCounter % 18 == 0) {
             rebuildSuspectedBases(mc, mod);
         }
     }
@@ -246,7 +273,7 @@ public class BaseDetector {
             }
         }
 
-        // 2. Fast Palette-Filtered Deep Block Scan + Natural Growth Analyzer (Amethyst Maturity, Kelp/Cave Vine Overgrowth, Crops, Lighting)
+        // 2. Fast Palette-Filtered Deep Block Scan + Natural Growth Analyzer
         if (runDeepScan) {
             deepScannedChunks.add(chunkKey);
             LevelChunkSection[] sections = chunk.getSections();
@@ -259,7 +286,6 @@ public class BaseDetector {
             boolean checkLighting = mod == null || mod.detectLighting.get();
             int minAmethystPct = mod != null ? mod.amethystMaturityPct.getInt() : 65;
 
-            // Amethyst geode maturity accumulators per chunk
             int amethystBuddingCount = 0;
             int amethystClusters = 0;
             int amethystLarge = 0;
@@ -268,7 +294,6 @@ public class BaseDetector {
             int amethystAirFaces = 0;
             double ameSumX = 0, ameSumY = 0, ameSumZ = 0;
 
-            // Overgrown kelp/cave vine tracking per chunk
             int kelpBlocks = 0;
             int caveVineBlocks = 0;
             BlockPos kelpSample = null;
@@ -296,7 +321,6 @@ public class BaseDetector {
                             int wx = chunkMinX + x;
                             int wz = chunkMinZ + z;
 
-                            // Natural Amethyst Shard Growth Check
                             if (hasAmethyst && b == Blocks.BUDDING_AMETHYST) {
                                 int surfaceY = sampleSurfaceY(chunk, wx, wy, wz);
                                 if (surfaceY - wy >= 4) {
@@ -317,7 +341,6 @@ public class BaseDetector {
                                 continue;
                             }
 
-                            // Natural Overgrown Kelp & Cave Vines Check (prolonged chunk ticking)
                             if (hasOvergrowth) {
                                 if (b == Blocks.KELP_PLANT && wy < 40) {
                                     kelpBlocks++;
@@ -331,7 +354,6 @@ public class BaseDetector {
                                 }
                             }
 
-                            // Player signature blocks & lighting
                             if (hasDeepBlocks && isDeepScanInteresting(state)) {
                                 int surfaceY = sampleSurfaceY(chunk, wx, wy, wz);
                                 if (surfaceY - wy < 3) continue;
@@ -349,7 +371,6 @@ public class BaseDetector {
                 }
             }
 
-            // Evaluate Amethyst Geode maturity — heavily mature geodes prove prolonged player chunk loading!
             if (checkNatural && amethystBuddingCount >= 3) {
                 int totalExposed = amethystClusters + amethystLarge + amethystMedium + amethystSmall + amethystAirFaces;
                 if (totalExposed >= 6) {
@@ -358,20 +379,19 @@ public class BaseDetector {
                     if ((amethystClusters >= 5 && maturityPct >= minAmethystPct) || amethystClusters >= 12) {
                         BlockPos geoPos = BlockPos.containing(ameSumX / amethystBuddingCount, ameSumY / amethystBuddingCount, ameSumZ / amethystBuddingCount);
                         int surfY = sampleSurfaceY(chunk, geoPos.getX(), geoPos.getY(), geoPos.getZ());
-                        int score = maturityPct >= 80 ? 9 : 6;
-                        clues.add(new Clue(geoPos, "Amethyst " + maturityPct + "%", score, false, ClueOrigin.NATURAL_GROWTH, false, surfY, chunkKey));
+                        int score = maturityPct >= 80 ? 11 : 7;
+                        clues.add(new Clue(geoPos, null, "Amethyst " + maturityPct + "%", score, false, ClueOrigin.NATURAL_GROWTH, null, false, surfY, chunkKey));
                     }
                 }
             }
 
-            // Evaluate heavy underground kelp/cave vine overgrowth
             if (checkNatural && kelpBlocks >= 42 && kelpSample != null) {
                 int surfY = sampleSurfaceY(chunk, kelpSample.getX(), kelpSample.getY(), kelpSample.getZ());
-                clues.add(new Clue(kelpSample, "Grown Kelp", 4, false, ClueOrigin.NATURAL_GROWTH, false, surfY, chunkKey));
+                clues.add(new Clue(kelpSample, null, "Grown Kelp", 6, false, ClueOrigin.NATURAL_GROWTH, null, false, surfY, chunkKey));
             }
             if (checkNatural && caveVineBlocks >= 34 && vineSample != null) {
                 int surfY = sampleSurfaceY(chunk, vineSample.getX(), vineSample.getY(), vineSample.getZ());
-                clues.add(new Clue(vineSample, "Grown Vines", 4, false, ClueOrigin.NATURAL_GROWTH, false, surfY, chunkKey));
+                clues.add(new Clue(vineSample, null, "Grown Vines", 6, false, ClueOrigin.NATURAL_GROWTH, null, false, surfY, chunkKey));
             }
         } else if (deepScannedChunks.contains(chunkKey)) {
             List<Clue> prev = cluesByChunk.get(chunkKey);
@@ -409,6 +429,7 @@ public class BaseDetector {
         int minDepth = mod.minDepthBelowSurface.getInt();
         boolean limitY = mod.onlyBelowMaxY.get();
         int maxYLimit = mod.maxYLevel.getInt();
+        boolean ignoreLoneEchest = mod.ignoreLoneEnderChests.get();
         boolean filterNatural = mod.filterNaturalStructures.get();
         boolean keepUnloaded = mod.rememberUnloaded.get();
         boolean allowNaturalGrowth = mod.detectNaturalGrowth.get();
@@ -476,6 +497,7 @@ public class BaseDetector {
             boolean hasPlayerExclusive = false;
             boolean hasNonNaturalClue = false;
             boolean hasNaturalGrowthClue = false;
+            boolean hasNonEnderChestClue = false;
             boolean anyLoaded = false;
 
             double sumX = 0, sumY = 0, sumZ = 0;
@@ -484,6 +506,8 @@ public class BaseDetector {
             int maxSurfaceY = Integer.MIN_VALUE;
 
             Map<String, Integer> counts = new LinkedHashMap<>();
+            List<BaseBlockOutline> blockOutlines = new ArrayList<>();
+            Set<BlockPos> mergedDoubleChests = new HashSet<>();
 
             for (Clue c : cluster) {
                 if (c.playerExclusive()) hasPlayerExclusive = true;
@@ -491,6 +515,9 @@ public class BaseDetector {
                     hasNaturalGrowthClue = true;
                 } else {
                     hasNonNaturalClue = true;
+                }
+                if (c.origin() != ClueOrigin.ENDER_CHEST) {
+                    hasNonEnderChestClue = true;
                 }
                 if (loadedChunks.contains(c.chunkKey())) anyLoaded = true;
 
@@ -516,10 +543,31 @@ public class BaseDetector {
 
                 if (weight > 0) {
                     counts.merge(c.label(), 1, Integer::sum);
+
+                    // Collect exact individual block outline for chests, shulkers, droppers, barrels, furnaces & workstations
+                    if (c.highlightKind() != null) {
+                        if (c.highlightKind() == BlockHighlightKind.CHEST && c.connectedPos() != null && !c.connectedPos().equals(p)) {
+                            if (mergedDoubleChests.add(p)) {
+                                mergedDoubleChests.add(c.connectedPos());
+                                blockOutlines.add(new BaseBlockOutline(createMergedBlockBox(p, c.connectedPos()), BlockHighlightKind.CHEST));
+                            }
+                        } else if (c.highlightKind() != BlockHighlightKind.CHEST || !mergedDoubleChests.contains(p)) {
+                            blockOutlines.add(new BaseBlockOutline(createSingleBlockBox(p), c.highlightKind()));
+                        }
+                    }
                 }
             }
 
-            // Bonus when both player blocks AND natural chunk-load growth (like Amethyst maturity) appear together!
+            // Never treat a lone Ender Chest (or cluster of ONLY Ender Chests) as a base!
+            if (ignoreLoneEchest && !hasNonEnderChestClue) {
+                continue;
+            }
+
+            // Ignore a single lone crafting table or lone furnace or lone light dropped in a tunnel
+            if (ignoreLoneEchest && cluster.size() == 1 && !hasNaturalGrowthClue && totalScore < 8) {
+                continue;
+            }
+
             if (hasNonNaturalClue && hasNaturalGrowthClue) {
                 totalScore += 5;
             }
@@ -547,7 +595,6 @@ public class BaseDetector {
             ConfidenceTier tier = ConfidenceTier.fromScore(totalScore);
             String summary = buildEvidenceSummary(counts);
 
-            // Assess Intact vs. Looted vs. Griefed vs. Natural Clue
             BaseStatus status;
             String statusReason = "";
             if (!hasNonNaturalClue && hasNaturalGrowthClue) {
@@ -571,7 +618,7 @@ public class BaseDetector {
                 continue;
             }
 
-            SuspectedBase base = new SuspectedBase(center, anchor, footprint, surfY, depth, totalScore, tier, status, statusReason, cluster.size(), summary, anyLoaded);
+            SuspectedBase base = new SuspectedBase(center, anchor, footprint, blockOutlines, surfY, depth, totalScore, tier, status, statusReason, cluster.size(), summary, anyLoaded);
             results.add(base);
 
             maybeSendAlert(mc, mod, base);
@@ -594,7 +641,7 @@ public class BaseDetector {
 
         for (Clue c : cluster) {
             if (c.origin() == ClueOrigin.STORAGE) storageCount++;
-            else if (c.origin() == ClueOrigin.BLAST_SURVIVOR) survivorCount++;
+            else if (c.origin() == ClueOrigin.BLAST_SURVIVOR || c.origin() == ClueOrigin.ENDER_CHEST) survivorCount++;
             else if (c.origin() == ClueOrigin.WORKSTATION) workstationCount++;
 
             BlockPos p = c.pos();
@@ -612,7 +659,6 @@ public class BaseDetector {
             }
         }
 
-        // Bounded scan around footprint for TNT, Fire, Wither Roses, Flowing Lava floods, and blast cavities
         int minX = (int) Math.floor(Math.max(footprint.minX - 5, footprint.getCenter().x - 14));
         int maxX = (int) Math.ceil(Math.min(footprint.maxX + 5, footprint.getCenter().x + 14));
         int minY = Math.max(level.getMinY() + 1, (int) Math.floor(Math.max(footprint.minY - 4, footprint.getCenter().y - 10)));
@@ -670,7 +716,6 @@ public class BaseDetector {
             griefScore += 4;
             reasons.add("Floating x" + floatingCount);
         }
-        // Classic TNT blast ruins: only blast-resistant blocks (Ender Chest, Anvil, Enchanting, Beacon, Obsidian) remain with 0 storage & large air crater
         if (storageCount == 0 && (survivorCount >= 1 || obsidianCount >= 4) && airRatio >= 0.35) {
             griefScore += 4;
             reasons.add("Blast Ruins");
@@ -684,7 +729,6 @@ public class BaseDetector {
             return new GriefReport(BaseStatus.GRIEFED, String.join(", ", reasons));
         }
 
-        // Looted / raided heuristic: workstations/beds/portals exist, but zero chests/shulkers/barrels remain
         if (storageCount == 0 && (workstationCount >= 2 || survivorCount >= 1 || griefScore >= 2)) {
             String reason = reasons.isEmpty() ? "No Storage Left" : String.join(", ", reasons);
             return new GriefReport(BaseStatus.LOOTED, reason);
@@ -741,6 +785,22 @@ public class BaseDetector {
         return best;
     }
 
+    private static AABB createSingleBlockBox(BlockPos p) {
+        return new AABB(p.getX() + 0.01, p.getY() + 0.01, p.getZ() + 0.01,
+                p.getX() + 0.99, p.getY() + 0.99, p.getZ() + 0.99);
+    }
+
+    private static AABB createMergedBlockBox(BlockPos a, BlockPos b) {
+        return new AABB(
+                Math.min(a.getX(), b.getX()) + 0.01,
+                Math.min(a.getY(), b.getY()) + 0.01,
+                Math.min(a.getZ(), b.getZ()) + 0.01,
+                Math.max(a.getX(), b.getX()) + 0.99,
+                Math.max(a.getY(), b.getY()) + 0.99,
+                Math.max(a.getZ(), b.getZ()) + 0.99
+        );
+    }
+
     private static boolean isNearNaturalAnchor(BlockPos pos, List<BlockPos> anchors) {
         for (BlockPos anchor : anchors) {
             double dx = pos.getX() - anchor.getX();
@@ -778,58 +838,67 @@ public class BaseDetector {
         if (surfaceY - pos.getY() < 3) return null;
 
         if (be instanceof BeaconBlockEntity) {
-            return new Clue(pos.immutable(), "Beacon", 12, true, ClueOrigin.BLAST_SURVIVOR, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Beacon", 14, true, ClueOrigin.BLAST_SURVIVOR, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (be instanceof ShulkerBoxBlockEntity) {
-            return new Clue(pos.immutable(), "Shulker", 7, true, ClueOrigin.STORAGE, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Shulker", 8, true, ClueOrigin.STORAGE, BlockHighlightKind.SHULKER, true, surfaceY, chunkKey);
         }
         if (be instanceof EnchantingTableBlockEntity) {
-            return new Clue(pos.immutable(), "Enchanting", 9, true, ClueOrigin.BLAST_SURVIVOR, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Enchanting", 9, true, ClueOrigin.BLAST_SURVIVOR, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (be instanceof EnderChestBlockEntity) {
-            return new Clue(pos.immutable(), "Ender Chest", 8, true, ClueOrigin.BLAST_SURVIVOR, true, surfaceY, chunkKey);
+            // Ender Chest is supporting evidence only — never enough to trigger a base by itself!
+            return new Clue(pos.immutable(), null, "Ender Chest", 2, false, ClueOrigin.ENDER_CHEST, BlockHighlightKind.ENDER_CHEST, true, surfaceY, chunkKey);
         }
         if (be instanceof ConduitBlockEntity) {
-            return new Clue(pos.immutable(), "Conduit", 8, true, ClueOrigin.BLAST_SURVIVOR, false, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Conduit", 9, true, ClueOrigin.BLAST_SURVIVOR, BlockHighlightKind.WORKSTATION, false, surfaceY, chunkKey);
         }
         if (be instanceof CrafterBlockEntity) {
-            return new Clue(pos.immutable(), "Crafter", 6, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Crafter", 6, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (be instanceof JukeboxBlockEntity) {
-            return new Clue(pos.immutable(), "Jukebox", 6, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Jukebox", 6, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (be instanceof ChiseledBookShelfBlockEntity) {
-            return new Clue(pos.immutable(), "Bookshelf", 5, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Bookshelf", 5, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (be instanceof BrewingStandBlockEntity) {
-            return new Clue(pos.immutable(), "Brewing", 5, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Brewing", 5, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (be instanceof ComparatorBlockEntity) {
-            return new Clue(pos.immutable(), "Redstone", 5, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Redstone", 5, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (be instanceof HopperBlockEntity) {
-            return new Clue(pos.immutable(), "Hopper", 4, true, ClueOrigin.WORKSTATION, false, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Hopper", 4, true, ClueOrigin.WORKSTATION, BlockHighlightKind.HOPPER, false, surfaceY, chunkKey);
         }
         if (be instanceof AbstractFurnaceBlockEntity) {
-            return new Clue(pos.immutable(), "Furnace", 4, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Furnace", 4, true, ClueOrigin.WORKSTATION, BlockHighlightKind.FURNACE, true, surfaceY, chunkKey);
         }
         if (be instanceof SignBlockEntity) {
-            return new Clue(pos.immutable(), "Sign", 4, true, ClueOrigin.WORKSTATION, false, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Sign", 3, true, ClueOrigin.WORKSTATION, null, false, surfaceY, chunkKey);
         }
         if (be instanceof CampfireBlockEntity) {
-            return new Clue(pos.immutable(), "Campfire", 3, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Campfire", 3, true, ClueOrigin.WORKSTATION, null, true, surfaceY, chunkKey);
         }
         if (be instanceof DropperBlockEntity) {
-            return new Clue(pos.immutable(), "Dropper", 3, false, ClueOrigin.STORAGE, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Dropper", 3, false, ClueOrigin.STORAGE, BlockHighlightKind.DROPPER, true, surfaceY, chunkKey);
         }
         if (be instanceof DispenserBlockEntity) {
-            return new Clue(pos.immutable(), "Dispenser", 3, false, ClueOrigin.STORAGE, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Dispenser", 3, false, ClueOrigin.STORAGE, BlockHighlightKind.DROPPER, true, surfaceY, chunkKey);
         }
         if (be instanceof BarrelBlockEntity) {
-            return new Clue(pos.immutable(), "Barrel", 3, false, ClueOrigin.STORAGE, true, surfaceY, chunkKey);
+            return new Clue(pos.immutable(), null, "Barrel", 3, false, ClueOrigin.STORAGE, BlockHighlightKind.BARREL, true, surfaceY, chunkKey);
         }
         if (be instanceof ChestBlockEntity) {
-            return new Clue(pos.immutable(), "Chest", 2, false, ClueOrigin.STORAGE, true, surfaceY, chunkKey);
+            BlockPos connected = null;
+            BlockState state = be.getBlockState();
+            if (state.getBlock() instanceof ChestBlock) {
+                DoubleBlockCombiner.BlockType type = ChestBlock.getBlockType(state);
+                if (type != DoubleBlockCombiner.BlockType.SINGLE) {
+                    connected = ChestBlock.getConnectedBlockPos(pos, state);
+                }
+            }
+            return new Clue(pos.immutable(), connected != null ? connected.immutable() : null, "Chest", 2, false, ClueOrigin.STORAGE, BlockHighlightKind.CHEST, true, surfaceY, chunkKey);
         }
         return null;
     }
@@ -886,40 +955,40 @@ public class BaseDetector {
                     || b == Blocks.OCHRE_FROGLIGHT || b == Blocks.VERDANT_FROGLIGHT || b == Blocks.PEARLESCENT_FROGLIGHT
                     || b == Blocks.SOUL_TORCH || b == Blocks.SOUL_WALL_TORCH
                     || b == Blocks.COPPER_TORCH || b == Blocks.COPPER_WALL_TORCH) {
-                return new Clue(pos, "Lighting", 4, true, ClueOrigin.LIGHTING, false, surfaceY, chunkKey);
+                return new Clue(pos, null, "Lighting", 3, true, ClueOrigin.LIGHTING, null, false, surfaceY, chunkKey);
             }
         }
 
         if (!checkWorkstations) return null;
 
         if (b instanceof NetherPortalBlock) {
-            return new Clue(pos, "Portal", 10, true, ClueOrigin.WORKSTATION, false, surfaceY, chunkKey);
+            return new Clue(pos, null, "Portal", 10, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, false, surfaceY, chunkKey);
         }
         if (b == Blocks.RESPAWN_ANCHOR || b == Blocks.LODESTONE) {
-            return new Clue(pos, "Anchor", 9, true, ClueOrigin.BLAST_SURVIVOR, true, surfaceY, chunkKey);
+            return new Clue(pos, null, "Anchor", 9, true, ClueOrigin.BLAST_SURVIVOR, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (b instanceof AnvilBlock) {
-            return new Clue(pos, "Anvil", 7, true, ClueOrigin.BLAST_SURVIVOR, true, surfaceY, chunkKey);
+            return new Clue(pos, null, "Anvil", 7, true, ClueOrigin.BLAST_SURVIVOR, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (b instanceof BedBlock) {
-            return new Clue(pos, "Bed", 6, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos, null, "Bed", 6, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (b == Blocks.LAVA_CAULDRON || b == Blocks.WATER_CAULDRON) {
-            return new Clue(pos, "Dripstone Farm", 7, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos, null, "Dripstone Farm", 7, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (b == Blocks.CRAFTING_TABLE) {
-            return new Clue(pos, "Crafting", 4, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos, null, "Crafting", 4, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (b == Blocks.GRINDSTONE || b == Blocks.SMITHING_TABLE || b == Blocks.STONECUTTER
                 || b == Blocks.LOOM || b == Blocks.CARTOGRAPHY_TABLE || b == Blocks.FLETCHING_TABLE) {
-            return new Clue(pos, "Workstation", 5, true, ClueOrigin.WORKSTATION, true, surfaceY, chunkKey);
+            return new Clue(pos, null, "Workstation", 5, true, ClueOrigin.WORKSTATION, BlockHighlightKind.WORKSTATION, true, surfaceY, chunkKey);
         }
         if (b == Blocks.PISTON || b == Blocks.STICKY_PISTON || b == Blocks.OBSERVER || b == Blocks.REDSTONE_LAMP) {
-            return new Clue(pos, "Redstone", 4, true, ClueOrigin.WORKSTATION, false, surfaceY, chunkKey);
+            return new Clue(pos, null, "Redstone", 4, true, ClueOrigin.WORKSTATION, null, false, surfaceY, chunkKey);
         }
         if (b == Blocks.FARMLAND || b == Blocks.NETHER_WART || b == Blocks.WHEAT || b == Blocks.CARROTS
                 || b == Blocks.POTATOES || b == Blocks.BEETROOTS || b == Blocks.SUGAR_CANE || b == Blocks.BAMBOO) {
-            return new Clue(pos, "Farm", 4, true, ClueOrigin.WORKSTATION, false, surfaceY, chunkKey);
+            return new Clue(pos, null, "Farm", 4, true, ClueOrigin.WORKSTATION, null, false, surfaceY, chunkKey);
         }
         return null;
     }

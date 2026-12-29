@@ -108,7 +108,7 @@ public final class FinderRenderer {
 
     private record BaseHighlight(
             Vec3 center,
-            AABB footprint,
+            List<BaseDetector.BaseBlockOutline> storageOutlines,
             int surfaceY,
             int depth,
             int rgb,
@@ -418,7 +418,7 @@ public final class FinderRenderer {
                 String evidenceTag = (b.statusReason() != null && !b.statusReason().isEmpty())
                         ? (b.statusReason() + " | " + b.evidenceSummary())
                         : b.evidenceSummary();
-                bases.add(new BaseHighlight(b.center(), b.footprint(), b.surfaceY(), b.depth(), rgb, dist, titleTag, evidenceTag, b.loaded()));
+                bases.add(new BaseHighlight(b.center(), b.storageOutlines(), b.surfaceY(), b.depth(), rgb, dist, titleTag, evidenceTag, b.loaded()));
             }
             extractedBases = bases;
         } else {
@@ -822,7 +822,7 @@ public final class FinderRenderer {
             }
         }
 
-        // Render BaseFinder above-ground markers, sky beams, concentric bullseye rings & underground footprints
+        // Render BaseFinder above-ground markers, sky beams, concentric bullseye rings & individual storage outlines
         if (baseMod != null && baseMod.isEnabled() && !bases.isEmpty()) {
             DrawableGizmoPrimitives target = baseMod.throughWalls.get() ? alwaysOnTopPrimitives : standardPrimitives;
             BaseFinderModule.RenderMode mode = baseMod.renderMode.get();
@@ -834,39 +834,74 @@ public final class FinderRenderer {
             double aboveSurfH = baseMod.aboveSurfaceBeamHeight.get();
             boolean drawRings = baseMod.surfaceRings.get() || mode == BaseFinderModule.RenderMode.RINGS || mode == BaseFinderModule.RenderMode.BOTH;
             boolean drawTags = baseMod.showEvidenceTags.get();
-            boolean drawFootprint = baseMod.showUndergroundFootprint.get();
+            boolean outlineStorage = baseMod.outlineBaseStorage.get();
+            boolean colorByType = baseMod.colorStorageByType.get();
+            boolean useHorizonProj = baseMod.horizonProjection.get();
             boolean drawTracers = baseMod.tracers.get();
             float tracerAlpha = baseMod.tracerOpacity.getFloat() / 100.0f;
+
+            Minecraft mc = Minecraft.getInstance();
+            int renderDistChunks = (mc != null && mc.options != null) ? mc.options.renderDistance().get() : 12;
+            double safeHorizon = Math.min(440.0, Math.max(160.0, renderDistChunks * 16.0 * 2.4));
+            Vec3 camPos = context.levelState().cameraRenderState != null && context.levelState().cameraRenderState.pos != null
+                    ? context.levelState().cameraRenderState.pos
+                    : tracerOrigin;
 
             float pulseMul = (mode == BaseFinderModule.RenderMode.PULSE) ? ColorUtil.pulseFactor(1.4) : 1.0f;
 
             for (BaseHighlight base : bases) {
-                float cacheMul = base.loaded() ? 1.0f : 0.82f;
-                float strokeW = Math.min(6.5f, baseWidth + (float) (base.distance() / 160.0));
-                int outlineArgb = ColorUtil.withAlpha(base.rgb(), baseOutlineAlpha * pulseMul * cacheMul);
-                int fillArgb = ColorUtil.withAlpha(base.rgb(), baseFillAlpha * pulseMul * cacheMul);
+                float cacheMul = base.loaded() ? 1.0f : 0.85f;
+                double realDist = base.distance();
+                boolean projected = useHorizonProj && realDist > safeHorizon;
 
-                // 1. Underground room footprint box
-                if (drawFootprint) {
-                    emitBox(target, base.footprint(), outlineArgb, fillArgb, strokeW, true, true);
+                // For ultra-far bases beyond GPU far clip plane, project beacon & tag cleanly onto the horizon!
+                Vec3 drawCenter = base.center();
+                double drawSurfaceY = base.surfaceY();
+                double drawDist = realDist;
+                if (projected) {
+                    Vec3 dir = base.center().subtract(camPos);
+                    double len = Math.max(1.0, dir.length());
+                    Vec3 horizDir = new Vec3(dir.x / len, 0.0, dir.z / len);
+                    double hLen = Math.max(0.001, horizDir.length());
+                    drawCenter = new Vec3(
+                            camPos.x + (horizDir.x / hLen) * safeHorizon,
+                            Math.clamp(base.center().y, camPos.y - 80.0, camPos.y + 40.0),
+                            camPos.z + (horizDir.z / hLen) * safeHorizon
+                    );
+                    drawSurfaceY = Math.max(camPos.y - 24.0, Math.min(camPos.y + 18.0, base.surfaceY()));
+                    drawDist = safeHorizon;
                 }
 
-                // 2. Full sky-piercing vertical beam from underground base straight through surface into the sky
+                float strokeW = Math.min(7.0f, baseWidth + (float) (drawDist / 140.0));
+
+                // 1. Individual outlines around every Chest, Shulker, Dropper, Barrel, Furnace & Workstation inside the base (replaces giant square box!)
+                if (outlineStorage && !projected && base.storageOutlines() != null && !base.storageOutlines().isEmpty()) {
+                    double expand = computeDistanceExpansion(realDist) * 0.55;
+                    for (BaseDetector.BaseBlockOutline block : base.storageOutlines()) {
+                        int blockRgb = colorByType ? block.kind().defaultRgb : base.rgb();
+                        int bOutlineArgb = ColorUtil.withAlpha(blockRgb, baseOutlineAlpha * pulseMul * cacheMul);
+                        int bFillArgb = ColorUtil.withAlpha(blockRgb, baseFillAlpha * pulseMul * cacheMul);
+                        AABB box = expand > 0.0 ? block.box().inflate(expand) : block.box();
+                        emitBox(target, box, bOutlineArgb, bFillArgb, strokeW, true, true);
+                    }
+                }
+
+                // 2. Full sky-piercing vertical beam (scales width subtly with distance so it stays visible thousands of blocks away!)
                 if (drawBeams) {
-                    double half = 0.42;
+                    double beamHalf = Math.clamp(0.36 + drawDist * 0.0038, 0.36, 2.4);
                     AABB anchorBox = new AABB(
-                            base.center().x - half, base.center().y - 0.5, base.center().z - half,
-                            base.center().x + half, base.center().y + 0.5, base.center().z + half
+                            drawCenter.x - beamHalf, drawCenter.y - 0.5, drawCenter.z - beamHalf,
+                            drawCenter.x + beamHalf, drawCenter.y + 0.5, drawCenter.z + beamHalf
                     );
-                    double topY = Math.max(base.surfaceY() + aboveSurfH, base.center().y + aboveSurfH + 24.0);
-                    double effectiveH = Math.max(16.0, topY - anchorBox.maxY);
-                    emitBeaconColumn(target, anchorBox, base.rgb(), baseOutlineAlpha * pulseMul * cacheMul, baseFillAlpha * pulseMul * cacheMul, strokeW, effectiveH, 0.36);
+                    double topY = Math.max(drawSurfaceY + aboveSurfH, drawCenter.y + aboveSurfH + 24.0);
+                    double effectiveH = Math.max(24.0, topY - anchorBox.maxY);
+                    emitBeaconColumn(target, anchorBox, base.rgb(), baseOutlineAlpha * pulseMul * cacheMul, baseFillAlpha * pulseMul * cacheMul, strokeW, effectiveH, beamHalf);
                 }
 
                 // 3. Concentric bullseye target rings right on the surface terrain above the base
-                if (drawRings) {
+                if (drawRings && !projected) {
                     Vec3 surfPos = new Vec3(base.center().x, base.surfaceY() + 0.16, base.center().z);
-                    float outerR = (float) (3.0 + Math.min(5.0, base.distance() * 0.018));
+                    float outerR = (float) (3.0 + Math.min(7.5, drawDist * 0.02));
                     float innerR = outerR * 0.52f;
                     int outerArgb = ColorUtil.withAlpha(base.rgb(), Math.max(0.82f, baseOutlineAlpha) * pulseMul * cacheMul);
                     int innerArgb = ColorUtil.withAlpha(ColorUtil.brighten(base.rgb(), 0.35f), Math.max(0.88f, baseOutlineAlpha) * pulseMul * cacheMul);
@@ -874,24 +909,24 @@ public final class FinderRenderer {
                     new CircleGizmo(surfPos, innerR, CircleGizmo.Plane.XZ, GizmoStyle.stroke(innerArgb, Math.max(2.0f, strokeW * 0.85f))).emit(target, 1.0f);
                 }
 
-                // 4. Two-line floating surface tag (Confidence + Depth + Distance, and exact clues below)
+                // 4. Two-line floating surface tag (Status + Depth + True Distance, and exact clues below)
                 if (drawTags) {
-                    float scale = computeTextScale(base.distance()) * 1.22f;
+                    float scale = computeTextScale(drawDist) * 1.28f;
                     int titleArgb = ColorUtil.withAlpha(ColorUtil.brighten(base.rgb(), 0.42f), 1.0f);
                     int subArgb = ColorUtil.withAlpha(0xF1F5F9, 0.95f);
-                    double baseY = base.surfaceY() + 3.2 + Math.min(7.5, base.distance() * 0.022);
-                    Vec3 titlePos = new Vec3(base.center().x, baseY, base.center().z);
+                    double baseY = drawSurfaceY + 3.8 + Math.min(16.0, drawDist * 0.032);
+                    Vec3 titlePos = new Vec3(drawCenter.x, baseY, drawCenter.z);
                     target.addText(titlePos, base.titleTag(), TextGizmo.Style.forColorAndCentered(titleArgb).withScale(scale));
                     if (base.evidenceTag() != null && !base.evidenceTag().isEmpty()) {
-                        double offset = 0.95 + Math.min(3.5, base.distance() * 0.012);
-                        Vec3 subPos = new Vec3(base.center().x, baseY - offset, base.center().z);
+                        double offset = 1.1 + Math.min(7.0, drawDist * 0.016);
+                        Vec3 subPos = new Vec3(drawCenter.x, baseY - offset, drawCenter.z);
                         target.addText(subPos, base.evidenceTag(), TextGizmo.Style.forColorAndCentered(subArgb).withScale(scale * 0.82f));
                     }
                 }
 
                 if (drawTracers && tracerAlpha > 0.01f) {
                     int tracerArgb = ColorUtil.withAlpha(base.rgb(), tracerAlpha * cacheMul);
-                    Vec3 surfTarget = new Vec3(base.center().x, base.surfaceY() + 1.0, base.center().z);
+                    Vec3 surfTarget = new Vec3(drawCenter.x, drawSurfaceY + 1.0, drawCenter.z);
                     target.addLine(tracerOrigin, surfTarget, tracerArgb, Math.max(1.2f, strokeW * 0.8f));
                 }
             }

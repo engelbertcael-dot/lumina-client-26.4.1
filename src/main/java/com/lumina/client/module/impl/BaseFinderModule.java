@@ -23,9 +23,9 @@ public class BaseFinderModule extends Module {
     }
 
     public enum ConfidenceTier {
-        POSSIBLE("Possible", 4),
-        LIKELY("Likely", 9),
-        CONFIRMED("Confirmed", 16);
+        POSSIBLE("Possible", 6),
+        LIKELY("Likely", 11),
+        CONFIRMED("Confirmed", 18);
 
         public final String label;
         public final int minScore;
@@ -63,6 +63,7 @@ public class BaseFinderModule extends Module {
     public final BooleanSetting onlyBelowMaxY;
     public final NumberSetting maxYLevel;
     public final NumberSetting minDepthBelowSurface;
+    public final BooleanSetting ignoreLoneEnderChests;
     public final BooleanSetting deepBlockScan;
     public final BooleanSetting detectNaturalGrowth;
     public final NumberSetting amethystMaturityPct;
@@ -76,12 +77,14 @@ public class BaseFinderModule extends Module {
     public final BooleanSetting detectGriefed;
     public final BooleanSetting hideGriefed;
 
-    // Above-Ground Markers
+    // Above-Ground Markers & Storage Outlines
     public final BooleanSetting surfaceBeams;
     public final NumberSetting aboveSurfaceBeamHeight;
     public final BooleanSetting surfaceRings;
     public final BooleanSetting showEvidenceTags;
-    public final BooleanSetting showUndergroundFootprint;
+    public final BooleanSetting outlineBaseStorage;
+    public final BooleanSetting colorStorageByType;
+    public final BooleanSetting horizonProjection;
     public final BooleanSetting chatAlerts;
 
     // Colors
@@ -110,7 +113,7 @@ public class BaseFinderModule extends Module {
         super(
                 "basefinder",
                 "BaseFinder",
-                "Detects underground bases below Y=0 from above ground, identifies griefed ruins, and tracks natural growth clues like amethyst maturity.",
+                "Long-range underground base locator below Y=0 with individual storage outlines, grief detection, and amethyst/natural growth clues.",
                 Category.FINDERS,
                 true
         );
@@ -124,6 +127,7 @@ public class BaseFinderModule extends Module {
         maxYLevel = numSetting("max_y_level", "Max Y Level", "Only highlight bases strictly below this Y coordinate (0 = below Y 0 / deepslate).", "Detection", 0, -60, 320, 1, 0, "")
                 .visibleWhen(onlyBelowMaxY::get);
         minDepthBelowSurface = numSetting("min_depth", "Min Depth Underground", "Minimum blocks below surface terrain to count as an underground base.", "Detection", 8, 3, 96, 1, 0, "m");
+        ignoreLoneEnderChests = boolSetting("ignore_lone_echest", "Ignore Lone Ender Chests", "Never treat a standalone Ender Chest (or lone crafting table) as a base unless paired with other base blocks.", "Detection", true);
         deepBlockScan = boolSetting("deep_block_scan", "Deep Block Scan", "Scan underground chunks for Crafting Tables, Beds, Anvils, Portals, Pistons, Observers & Farms.", "Detection", true);
         detectNaturalGrowth = boolSetting("natural_growth", "Natural Growth Clues", "Use amethyst shard/cluster maturity, overgrown kelp/cave vines & dripstone cauldrons to spot player-loaded chunks.", "Detection", true);
         amethystMaturityPct = numSetting("amethyst_maturity", "Amethyst Maturity", "Minimum percentage of mature amethyst clusters in a geode to flag player chunk activity.", "Detection", 65, 45, 95, 5, 0, "%")
@@ -131,7 +135,7 @@ public class BaseFinderModule extends Module {
         detectLighting = boolSetting("detect_lighting", "Player Lighting Clues", "Detect underground lanterns, sea lanterns, froglights, and soul/copper torches.", "Detection", true);
         filterNaturalStructures = boolSetting("filter_natural", "Filter Dungeons & Trials", "Discount natural dungeon/trial-chamber chests unless player-only blocks are present.", "Detection", true);
         rememberUnloaded = boolSetting("remember_unloaded", "Remember Unloaded", "Keep marking discovered underground bases even after chunks unload.", "Detection", true);
-        maxRange = numSetting("max_range", "Max Range", "Maximum locator range in blocks.", "Detection", 640, 48, 2048, 16, 0, "m");
+        maxRange = numSetting("max_range_ext", "Max Range", "Maximum locator range in blocks (up to 4096m with horizon projection).", "Detection", 1536, 64, 4096, 32, 0, "m");
         horizontalRange = boolSetting("horizontal_range", "Horizontal (XZ) Range", "Measure range horizontally so high-altitude flight spots deep bases.", "Detection", true);
 
         // Grief Detection
@@ -139,13 +143,16 @@ public class BaseFinderModule extends Module {
         hideGriefed = boolSetting("hide_griefed", "Hide Griefed Bases", "Hide bases flagged as griefed so only intact bases remain marked.", "Grief Detection", false)
                 .visibleWhen(detectGriefed::get);
 
-        // Above Ground Markers
+        // Above Ground Markers & Individual Storage Outlines
         surfaceBeams = boolSetting("surface_beams", "Sky-Piercing Beams", "Project tall vertical beams from underground bases up through the surface.", "Above Ground", true);
-        aboveSurfaceBeamHeight = numSetting("beam_height", "Above-Surface Height", "How high above the ground surface base beams extend.", "Above Ground", 72, 16, 192, 8, 0, "m")
+        aboveSurfaceBeamHeight = numSetting("beam_height_ext", "Above-Surface Height", "How high above the ground surface base beams extend into the sky.", "Above Ground", 128, 16, 256, 8, 0, "m")
                 .visibleWhen(() -> surfaceBeams.get() || renderMode.get() == RenderMode.BEACON || renderMode.get() == RenderMode.BOTH);
         surfaceRings = boolSetting("surface_rings", "Surface Bullseye Rings", "Draw concentric target rings on the ground surface directly over suspected bases.", "Above Ground", true);
         showEvidenceTags = boolSetting("evidence_tags", "Surface Evidence Tags", "Show floating status (INTACT / GRIEFED), depth, distance & clue summary above the surface.", "Above Ground", true);
-        showUndergroundFootprint = boolSetting("underground_box", "Underground Footprint", "Draw a 3D bounding box around the underground base room below ground.", "Above Ground", true);
+        outlineBaseStorage = boolSetting("outline_base_storage", "Outline Base Storage", "Outline each individual chest, shulker, barrel, dropper, furnace & workstation inside the base instead of a square box.", "Above Ground", true);
+        colorStorageByType = boolSetting("color_storage_by_type", "Color Storage By Type", "Tint chests gold, shulkers violet, droppers cyan, and workstations accent-colored inside the base.", "Above Ground", true)
+                .visibleWhen(outlineBaseStorage::get);
+        horizonProjection = boolSetting("horizon_projection", "Horizon Far-View", "Keep very distant bases (500m-4096m) visible on the horizon instead of clipping past render distance.", "Above Ground", true);
         chatAlerts = boolSetting("chat_alerts", "Chat Alerts", "Notify in chat with coordinates, grief status & clues when a base is found.", "Above Ground", true);
 
         // Colors
@@ -167,10 +174,10 @@ public class BaseFinderModule extends Module {
                 .visibleWhen(() -> colorMode.get() == ColorMode.RAINBOW);
 
         // Appearance & Opacity
-        outlineOpacity = numSetting("outline_opacity", "Outline Opacity", "Opacity of surface rings, beams, and footprint edges.", "Appearance", 94, 0, 100, 1, 0, "%");
-        fillOpacity = numSetting("fill_opacity", "Fill Opacity", "Opacity of beam and underground footprint fill.", "Appearance", 24, 0, 100, 1, 0, "%");
-        lineWidth = numSetting("line_width", "Line Width", "Thickness of rings and outlines.", "Appearance", 2.5, 1.0, 5.0, 0.25, 2, "px");
-        throughWalls = boolSetting("through_walls", "Through Walls", "Render underground footprint and lower beam sections through terrain.", "Appearance", true);
+        outlineOpacity = numSetting("outline_opacity", "Outline Opacity", "Opacity of storage outlines, surface rings, and beams.", "Appearance", 94, 0, 100, 1, 0, "%");
+        fillOpacity = numSetting("fill_opacity", "Fill Opacity", "Opacity of storage box fills and beam fills.", "Appearance", 24, 0, 100, 1, 0, "%");
+        lineWidth = numSetting("line_width", "Line Width", "Thickness of rings and storage outlines.", "Appearance", 2.5, 1.0, 5.0, 0.25, 2, "px");
+        throughWalls = boolSetting("through_walls", "Through Walls", "Render underground storage outlines and lower beam sections through terrain.", "Appearance", true);
 
         // Tracers
         tracers = boolSetting("tracers", "Tracers", "Draw lines pointing toward suspected underground bases.", "Tracers", false);
